@@ -396,3 +396,8 @@ details.ref .mini { max-width: 360px; margin-top: 10px; }
 .gr-unique { color: var(--g-unique); }
 .sub.stale { color: var(--warn); }
 .help.warn-text { color: var(--warn); }
+.kv .why.warn-text { color: var(--warn); }
+.sub.sell-on { color: var(--ink-2); font-weight: 600; }
+.sub.sell-on.world { color: var(--world); }
+.sell-note { margin: 0; font-size: 13px; color: var(--ink-2); }
+.sell-note.warn-text { color: var(--warn); }

@@ -70,7 +70,7 @@
 
   let CAT = { recipes: [] }; // loaded from data/catalog.json at startup
   let GATHERABLE = null; // names of materials gathered from nodes, from data/gather-icons.json
-  const BUILD = '2026-11-28b'; // shown in the footer, to tell which version a browser is running
+  const BUILD = '2026-11-28c'; // shown in the footer, to tell which version a browser is running
 
   /* ---------- formatting ---------- */
   const NF0 = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
@@ -148,7 +148,7 @@
     }
     return s;
   }
-  const UI_KEYS = { tab: 's', goal: 's', metric: 's', per: 's', prof: 's', crafts: 's', wanted: 's', planGather: 'b', priceSort: 's', priceFilter: 's', rankAll: 'b', canCraft: 'b', recProf: 's', recSrc: 's', budget: 's', affordOnly: 'b', skipSitting: 'b', gatherShow: 's', gatherOdds: 's', gatherNoBreaks: 'b', ckChar: 's', alertSeen: 's' };
+  const UI_KEYS = { tab: 's', goal: 's', metric: 's', per: 's', prof: 's', crafts: 's', wanted: 's', planGather: 'b', priceSort: 's', priceFilter: 's', rankAll: 'b', canCraft: 'b', recProf: 's', recSrc: 's', budget: 's', affordOnly: 'b', rankSitting: 'b', gatherShow: 's', gatherOdds: 's', gatherNoBreaks: 'b', ckChar: 's', alertSeen: 's' };
   function readUI() {
     try {
       const x = JSON.parse(localStorage.getItem(LS_UI) || '{}') || {};
@@ -468,7 +468,7 @@
     tab: 'rank', goal: 'normal', metric: 'buy', per: 'kina', prof: 'all', open: null, crafts: '1', wanted: '1', planGather: true,
     priceQuery: '', priceSort: 'name', priceFilter: 'all', priceShow: 100, priceOpen: null,
     rankQ: '', rankAll: false, canCraft: false, rankShow: PAGE,
-    recQ: '', recProf: 'all', recSrc: 'all', recShow: PAGE, budget: '', affordOnly: false, skipSitting: false,
+    recQ: '', recProf: 'all', recSrc: 'all', recShow: PAGE, budget: '', affordOnly: false, rankSitting: false,
     gatherShow: '', gatherQ: '', gOpen: null, runDraft: null, gatherOdds: 'exp', gatherNoBreaks: false
   }, readUI());
   UI.editor = null; UI.editorErr = []; UI.editorFrom = 'recipes';
@@ -733,12 +733,21 @@
     const why = sellWhy(s, it.name);
     return '<dt>Listed' + (world ? ' on the World Market' : '') + '</dt><dd>' + esc(sellTxt(s)) + '</dd>' + (why ? '<dd class="why' + (s.state === 'sitting' ? ' warn-text' : '') + '">' + esc(why) + '</dd>' : '');
   }
-  // Which of a craft's results sell on the World Market, where they net more even after its higher fee.
+  // Where to sell an item, in a breakdown.
+  function sellOnDT(it) {
+    const o = sellOn(it);
+    return o ? '<dt>Sell on</dt><dd>' + esc(o.label) + '</dd><dd class="why' + (o.sitting ? ' warn-text' : '') + '">' + esc(o.why) + '</dd>' : '';
+  }
+  // A craft's Splendent result, when it sells on the World Market (the result itself has its Sell on line).
   function soldWhereHTML(rc, outName, comboName) {
-    const names = [];
-    if (rc.outWorld) names.push(outName);
-    if (rc.comboWorld && !rc.sameCombo && rc.pCombo > 0) names.push(comboName);
-    return names.length ? '<dd class="why">' + esc(names.join(' and ')) + (names.length > 1 ? ' sell' : ' sells') + ' on the World Market here: it nets more there even after the ' + k(S.settings.worldTax) + '% sales fee.</dd>' : '';
+    if (!(rc.comboWorld && !rc.sameCombo && rc.pCombo > 0)) return '';
+    const s = sellPick(getItem(rc.comboId));
+    return '<dd class="why">' + esc(comboName) + ' sells on the World Market here: ' + (s && s.moved ? 'it’s been sitting on ' + esc(mktName(false)) + '.' : 'it nets more there even after the ' + k(S.settings.worldTax) + '% sales fee.') + '</dd>';
+  }
+  // "Sell on Siel" under a craft's sell price.
+  function sellOnSub(id) {
+    const o = sellOn(getItem(id));
+    return o ? '<div class="sub sell-on' + (o.world ? ' world' : '') + '" title="' + esc(o.why) + '">Sell on ' + esc(o.label) + '</div>' : '';
   }
   function findItem(name) { return reg().byName.get(norm(name)) || null; }
   function ensureItem(name) {
@@ -835,6 +844,39 @@
       wHist: price != null ? addReading(wHistOf(it), price, ts) : wHistOf(it).slice(), example: false });
     delete next.virtual;
     return next;
+  }
+  // Which market to sell an item on, or null when it can't be sold or has no price. Normally the one that
+  // leaves more after its fees. When that one is Sitting and the other has listings and isn't, the other:
+  // a listing that doesn't sell earns nothing and holds one of your listing slots.
+  function sellPick(it) {
+    if (!it || it.bound) return null;
+    const p = priceInfo(it).use, w = worldInfo(it).use;
+    const here = p > 0 ? p * (1 - clamp01(saleFees() / 100)) : null, there = w > 0 ? w * (1 - clamp01(saleFees(true) / 100)) : null;
+    if (here == null && there == null) return null;
+    const best = there != null && !(here != null && here >= there);
+    const a = sellInfo(it, best), b = here != null && there != null ? sellInfo(it, !best) : null;
+    const aSits = !!a && a.state === 'sitting', bSits = !!b && b.state === 'sitting';
+    const moved = aSits && !!b && b.n > 0 && !bSits, world = moved ? !best : best;
+    return { world: world, net: world ? there : here, here: here, there: there, p: p, w: w, moved: moved,
+      held: aSits ? a.held : 0, sitting: moved ? false : aSits, both: aSits && bSits };
+  }
+  // A market's name in a sentence: the World Market, or your server's.
+  function mktName(world) { return world ? 'the World Market' : (S.market && S.market.server) || 'your server'; }
+  function mktLabel(world) { return world ? 'World Market' : (S.market && S.market.server) || 'Your server'; }
+  // Where to sell an item and why: { label, why, sitting }, once World Market prices are in use.
+  function sellOn(it) {
+    const s = worldPrices() && sellPick(it);
+    if (!s) return null;
+    const up = t => t.charAt(0).toUpperCase() + t.slice(1);
+    const on = world => 'On ' + mktName(world) + ', ' + k(world ? s.w : s.p) + ' leaves ' + k(world ? s.there : s.here) + ' after its ' + k(saleFees(world)) + '% in fees.';
+    const diff = s.here != null && s.there != null ? Math.abs(s.here - s.there) : 0;
+    let why;
+    if (s.here == null || s.there == null) why = s.world ? 'It has no price on ' + mktName(false) + '.' : 'It has no World Market price.';
+    else if (s.moved) why = up(mktName(!s.world)) + ' would leave ' + k(diff) + ' more, but it’s been sitting there for ' + plural(Math.floor(s.held / DAY), 'day') + ', and it isn’t sitting on ' + mktName(s.world) + '. ' + on(s.world) + ' ' + on(!s.world);
+    else why = on(s.world) + ' ' + on(!s.world) + ' ' + (diff >= 1 ? up(mktName(s.world)) + ' keeps ' + k(diff) + ' more.' : 'Both leave the same.');
+    if (s.both) why += ' It’s been sitting on both markets, though, so it may not sell at either price.';
+    else if (s.sitting) why += ' It’s been sitting there for ' + plural(Math.floor(s.held / DAY), 'day') + ', though, so it may not sell at that price.';
+    return { label: mktLabel(s.world), why: why, sitting: s.sitting, world: s.world, moved: s.moved, held: s.held };
   }
   // Where an item is cheapest to buy: { p, world }, or null when neither market has a price.
   function buyAt(it) {
@@ -977,14 +1019,10 @@
     const tax = clamp01(saleFees() / 100), wtax = clamp01(saleFees(true) / 100);
     const loss = clamp01((num(S.settings.failLoss) == null ? 100 : num(S.settings.failLoss)) / 100);
     const mu = new Map(), mr = new Map(), stack = new Set();
-    // Where an item sells for the most after fees: its server's market or the World Market.
+    // Where an item sells: its server's market or the World Market (see sellPick).
     function sellAt(id) {
-      const it = getItem(id);
-      if (!it || it.bound) return null;
-      const p = priceInfo(it).use, w = worldInfo(it).use;
-      const here = p > 0 ? p * (1 - tax) : null, there = w > 0 ? w * (1 - wtax) : null;
-      if (here == null && there == null) return null;
-      return there != null && !(here != null && here >= there) ? { net: there, world: true } : { net: here, world: false };
+      const s = sellPick(getItem(id));
+      return s ? { net: s.net, world: s.world } : null;
     }
     function netSell(id) { const s = sellAt(id); return s ? s.net : null; }
     function unit(id) {
@@ -1279,7 +1317,12 @@
     if (pd.ignored.length) f.push(['warn', 'Ignoring a doubtful price']);
     if (out && out.bound) f.push(['', 'Ingredient only']);
     else if (b.outNet == null) f.push(['warn', 'Needs sell price']);
-    else { const st = sellTag(out, !!(row[UI.metric] || {}).outWorld); if (st) f.push(st); }
+    else {
+      const st = sellTag(out, !!(row[UI.metric] || {}).outWorld), sp = sellPick(out);
+      if (sp && sp.both) f.push(['warn', 'Sitting on both markets']);
+      else if (st) f.push(st);
+      if (sp && sp.moved) f.push(['warn', 'Sitting ' + Math.floor(sp.held / DAY) + ' days on ' + mktLabel(!sp.world)]);
+    }
     if (b.comboMissing) f.push(['warn', 'Needs combo item price']);
     if (g.missing.length) f.push(['warn', plural(g.missing.length, 'material price') + ' missing']);
     else if (b.missing.length) f.push(['', 'Gathered mats need prices for buy-all']);
@@ -1318,16 +1361,16 @@
     if (UI.prof !== 'all' && profs.indexOf(UI.prof) < 0) UI.prof = 'all';
     const variants = variantLabels(pool);
     const q = loose(UI.rankQ);
-    // A row whose result is sitting on the market it would be sold on.
+    // A row whose result is sitting on the market it would be sold on (with no market where it isn't).
     const counts = !!(S.market && S.market.nAt);
-    const sits = x => { const s = sellInfo(getItem(x.r.output), !!(x[UI.metric] || {}).outWorld); return !!s && s.state === 'sitting'; };
+    const sits = x => { const s = sellPick(getItem(x.r.output)); return !!s && s.sitting; };
     let rows = pool.filter(x =>
       (UI.prof === 'all' || x.r.profession === UI.prof) &&
       (!q || loose(itemName(x.r.output)).indexOf(q) >= 0) &&
       (!UI.canCraft || canCraft(x.r)) &&
       (!UI.affordOnly || !B || affordable(x)));
     const sitting = counts ? rows.filter(sits).length : 0;
-    if (counts && UI.skipSitting) rows = rows.filter(x => !sits(x));
+    if (counts && !UI.rankSitting) rows = rows.filter(x => !sits(x));
     const rankable = rows.filter(x => sortKey(x) > -Infinity && !priceDoubts(x).overCost);
     const hidden = rows.length - rankable.length;
     if (!UI.rankAll) rows = rankable;
@@ -1357,7 +1400,7 @@
       '<div class="field budget"><label for="budget">My budget (Kina)</label><input id="budget" class="in num" inputmode="decimal" value="' + esc(UI.budget) + '" data-chg="budget" placeholder="e.g. 10m" autocomplete="off"></div>' +
       '<label class="check"><input type="checkbox" id="rk-craft" data-chg="rk-craft"' + (UI.canCraft ? ' checked' : '') + '> Only what my levels can craft</label>' +
       '<label class="check"><input type="checkbox" id="rk-afford" data-chg="rk-afford"' + (UI.affordOnly ? ' checked' : '') + (B ? '' : ' disabled') + '> Only what my budget covers</label>' +
-      (counts ? '<label class="check" title="Its lowest price has held for ' + SITTING_DAYS + ' days while its listings aren’t going down"><input type="checkbox" id="rk-sitting" data-chg="rk-sitting"' + (UI.skipSitting ? ' checked' : '') + '> Skip what isn’t selling' + (sitting ? ' <span class="muted">(' + NF0.format(sitting) + ')</span>' : '') + '</label>' : '') +
+      (counts ? '<label class="check" title="Crafts whose result has had the same lowest price for ' + SITTING_DAYS + ' days or more while its listings aren’t going down, on every market where it’s listed"><input type="checkbox" id="rk-sitting" data-chg="rk-sitting"' + (UI.rankSitting ? ' checked' : '') + '> Include what isn’t selling' + (sitting ? ' <span class="muted">(' + NF0.format(sitting) + ')</span>' : '') + '</label>' : '') +
       '<label class="check"><input type="checkbox" id="rk-all" data-chg="rk-all"' + (UI.rankAll ? ' checked' : '') + '> Include recipes with missing or doubtful prices' + (hidden ? ' <span class="muted">(' + NF0.format(hidden) + ')</span>' : '') + '</label></div>';
     if (profs.length > 1) {
       h += '<div class="chips" role="group" aria-label="Profession">' +
@@ -1385,7 +1428,7 @@
         (b.outQty > 1 ? ' <span class="x">×' + qfmt(b.outQty) + '</span>' : '') + '</button>' +
         '<div class="rmeta"><span>' + esc(meta) + '</span>' + tagList(rowFlags(row)) + '</div></td>' +
         '<td class="num" data-label="' + (row.kind === 'combo' ? 'Chance per craft' : 'Success') + '"><div class="v">' + pct(b.pS) + '</div><div class="sub">' + odds + '</div></td>' +
-        '<td class="num" data-label="Sells for"><div class="v">' + (out && out.bound ? '—' : k(b.revenue)) + '</div>' + (out && out.bound ? '<div class="sub">not sold</div>' : priceLine(r.output) +
+        '<td class="num" data-label="Sells for"><div class="v">' + (out && out.bound ? '—' : k(b.revenue)) + '</div>' + (out && out.bound ? '<div class="sub">not sold</div>' : sellOnSub(r.output) + priceLine(r.output) +
           (row.kind === 'combo' ? priceLine(b.rc.r.output, 'Base ') : b.c > 0 && !b.sameCombo ? priceLine(b.comboId, 'Splendent ') : '')) + '</td>' +
         moneyCell(row.buy, 'buy', 'Buying all mats') + moneyCell(row.gather, 'gather', 'With own gathering') + moneyCell(row.opp, 'opp', 'Gain vs selling raw') +
         '</tr>';
@@ -1408,6 +1451,10 @@
     }
     const why = rc.outNet == null ? 'no sell price' : rc.missing.length ? 'missing prices' : '';
     return '<td class="num' + (UI.metric === m ? ' is-sort' : '') + '" data-label="' + label + '"><div class="v ' + tone(value) + '">' + (ok ? big : '—') + '</div><div class="sub">' + (ok ? small : why) + '</div></td>';
+  }
+  function sellOnFig(id) {
+    const o = sellOn(getItem(id));
+    return o ? '<span class="sep">|</span><span title="' + esc(o.why) + '">Sell on ' + esc(o.label) + '</span>' : '';
   }
   function leadHTML(C, rankable) {
     let priced = 0, stale = 0;
@@ -1436,13 +1483,13 @@
       return '<section class="lead"><div class="lead-main"><span class="eyebrow">' + (bd.total > 0 ? 'Best use of your ' + compact(myBudget()) + ' budget' : 'Nothing your budget covers turns a profit') + ' · ' + METRIC[UI.metric].short + '</span>' +
         '<h2 class="lead-name">' + nameHTML(best.r.output) + '</h2>' +
         '<div class="lead-figs"><span class="big ' + tone(bd.total) + '">' + sk(bd.total) + '</span><span>Kina expected from ' + plural(bd.n, 'craft') + '</span><span class="sep">|</span><span>' + pct(bd.ahead) + ' chance to finish ahead</span>' +
-        (isFinite(bd.anyCombo) ? '<span class="sep">|</span><span>' + pct(bd.anyCombo) + ' chance of a combo</span>' : '') + '</div>' +
+        (isFinite(bd.anyCombo) ? '<span class="sep">|</span><span>' + pct(bd.anyCombo) + ' chance of a combo</span>' : '') + sellOnFig(best.r.output) + '</div>' +
         tagList(rowFlags(best)) + needHTML + '</div>' + stats + '</section>';
     }
     const positive = rc.profit > 0;
     return '<section class="lead"><div class="lead-main"><span class="eyebrow">' + (positive ? 'Most profitable right now' : 'Nothing turns a profit right now') + ' · ' + METRIC[UI.metric].short + '</span>' +
       '<h2 class="lead-name">' + nameHTML(best.r.output) + '</h2>' +
-      '<div class="lead-figs"><span class="big ' + tone(rc.profit) + '">' + sk(rc.profit) + '</span><span>' + (best.kind === 'combo' ? 'Kina per Splendent' : 'Kina per attempt') + '</span><span class="sep">|</span><span>ROI ' + roiTxt(rc.roi) + '</span><span class="sep">|</span><span>' + pct(rc.pS) + (best.kind === 'combo' ? ' chance per craft' : ' success') + '</span></div>' +
+      '<div class="lead-figs"><span class="big ' + tone(rc.profit) + '">' + sk(rc.profit) + '</span><span>' + (best.kind === 'combo' ? 'Kina per Splendent' : 'Kina per attempt') + '</span><span class="sep">|</span><span>ROI ' + roiTxt(rc.roi) + '</span><span class="sep">|</span><span>' + pct(rc.pS) + (best.kind === 'combo' ? ' chance per craft' : ' success') + '</span>' + sellOnFig(best.r.output) + '</div>' +
       tagList(rowFlags(best)) + needHTML + '</div>' + stats + '</section>';
   }
 
@@ -1491,7 +1538,7 @@
       '<dt>Cost per Splendent</dt><dd><strong>' + k(ch.cost) + '</strong></dd>' +
       (ch.cost < 0 ? '<dd class="why">Below zero: the normal items sell for more than the materials, so the Splendent is a bonus.</dd>' : '') + '</dl>';
     const users = C.rows.filter(x => x.r.mats.some(m => m.item === row.r.output));
-    let use = '<dl class="kv"><dt>Listed price</dt><dd>' + (out && num(out.price) > 0 ? k(out.price) : '—') + '</dd>' + sellDT(out) + worldDT(out) +
+    let use = '<dl class="kv"><dt>Listed price</dt><dd>' + (out && num(out.price) > 0 ? k(out.price) : '—') + '</dd>' + sellDT(out) + worldDT(out) + sellOnDT(out) +
       '<dt>Sold' + (ch.outWorld ? ' on the World Market' : '') + ', after the fee</dt><dd>' + k(ch.outNet) + '</dd>' +
       '<dt>Profit per Splendent sold</dt><dd class="' + tone(ch.profit) + '"><strong>' + sk(ch.profit) + '</strong></dd></dl>';
     if (users.length) {
@@ -1546,7 +1593,7 @@
     odds += '</dl><dl class="kv tot"><dt>Cost per item made</dt><dd>' + (covered ? '0' : k(rc.unitCost)) + '</dd>' +
       '<dt>Break-even list price' + (rc.outWorld && !covered ? ' on the World Market' : '') + '</dt><dd>' + (covered ? 'Any price' : k(rc.breakEven)) + '</dd>' +
       (covered ? '<dd class="why">The ' + esc(comboName) + ' procs alone earn more than the materials cost, so the normal items are pure profit at any price.</dd>' : '') +
-      '<dt>Current list price</dt><dd>' + (out && num(out.price) > 0 ? k(out.price) : '—') + '</dd>' + listDoubtHTML(row, out) + sellDT(out) + worldDT(out) +
+      '<dt>Current list price</dt><dd>' + (out && num(out.price) > 0 ? k(out.price) : '—') + '</dd>' + listDoubtHTML(row, out) + sellDT(out) + worldDT(out) + sellOnDT(out) +
       (out && histOf(out).length > 1 ? '<dd class="why" style="text-align:right">' + sparkHTML(out) + '</dd>' : '') + '</dl>';
 
     let rowsHTML = treeRows(E, r.mats, rc, 0, 1, new Set([r.id]));
@@ -1876,7 +1923,7 @@
     const now = Date.now();
     let h = '<div class="toolbar"><h2 class="sec-h">Prices</h2><div class="row-gap"><button class="btn" data-act="tab" data-tab="shots">Paste a price list</button></div></div>' +
       '<p class="help">Enter the lowest market price for one unit. You can type 1520, 1,520 or 1.5k. Every price you enter or paste is kept, so click an item’s name to see its price history. Tick <strong>Gather</strong> for anything you collect yourself' + (S.uid ? ' (your own list: friends tick theirs)' : '') + ', and <strong>Bound</strong> for items that can’t be sold on the market. Use the NPC column for vendor-only materials.</p>' +
-      '<p class="help">The <strong>World price</strong> is the item’s lowest price on the World Market, which trades with every server of your faction and region. Where an item has both, the math buys from whichever is cheaper and sells on whichever leaves more after fees: the World Market’s sales fee is ' + k(S.settings.worldTax) + '%, so selling there only pays when it lists for about ' + worldEdge() + '% more. ' +
+      '<p class="help">The <strong>World price</strong> is the item’s lowest price on the World Market, which trades with every server of your faction and region. Where an item has both, the math buys from whichever is cheaper and sells on whichever leaves more after fees (the World Market’s sales fee is ' + k(S.settings.worldTax) + '%, so selling there only pays when it lists for about ' + worldEdge() + '% more), unless it’s sitting there and not on the other. Open an item to see where to sell it. ' +
       (worldFed() ? 'World prices refresh themselves every hour from QuestLog (' + esc(S.market.wName) + ') for each item whose market key is known; for any other item, enter or paste one when you check.</p>'
         : 'World prices don’t refresh themselves yet, so enter or paste them when you check.</p>') +
       (S.market && S.market.nAt ? '<p class="help">Under each price is how many listings the item has, and had a day earlier. <strong>Selling</strong> means a quarter or more of its listings went in a day, so people are buying it (some may have been taken down: there’s no telling which). <strong>Sitting</strong> means its lowest price has held for ' + SITTING_DAYS + ' days or more while its listings aren’t going down, so nobody is buying at that price. Sort by <strong>Selling fastest</strong> to see what moves.</p>' : '');
@@ -1907,8 +1954,8 @@
       if (priceInfo(it).doubtful) tags.push(['loss', 'Doubtful price']);
       if (worldInfo(it).doubtful) tags.push(['loss', 'Doubtful World price']);
       const better = worldBetter(it);
-      if (better) tags.push(['world', better]);
-      else if (needsPrice(it, used, C, outputs)) tags.push(['warn', 'Needs a price']);
+      for (const b of better) tags.push(['world', b]);
+      if (!better.length && needsPrice(it, used, C, outputs)) tags.push(['warn', 'Needs a price']);
       for (const st of [sellTag(it), sellTag(it, true)]) if (st) tags.push(st);
       if (S.alerts && S.alerts.rules[it.id]) tags.push(['', 'Alert at ' + alertText(S.alerts.rules[it.id])]);
       const seen = seenAt(it), isStale = num(it.price) > 0 && seen && now - seen > DAY;
@@ -1929,8 +1976,10 @@
   }
   function priceDetail(it) {
     const hist = histOf(it);
+    const so = sellOn(it);
     const flag = '<label class="check"><input type="checkbox" id="pu-' + esc(it.id) + '" data-chg="item" data-id="' + esc(it.id) + '" data-f="unavailable"' + (it.unavailable ? ' checked' : '') + '> ' +
-      esc(it.name) + ' isn’t in the Global client yet. Leave out every recipe that uses it.</label>';
+      esc(it.name) + ' isn’t in the Global client yet. Leave out every recipe that uses it.</label>' +
+      (so ? '<p class="sell-note' + (so.sitting ? ' warn-text' : '') + '"><strong>Sell on ' + esc(so.label) + '.</strong> ' + esc(so.why) + '</p>' : '');
     if (!hist.length) return '<div class="ppanel">' + flag + alertForm(it) + '<p class="help">No market prices recorded for ' + esc(it.name) + ' yet. Enter one above or paste a price list on the Import tab, and each new price is added here.</p>' + worldHistHTML(it) + '</div>';
     let lo = Infinity, hi = -Infinity, sum = 0;
     for (const x of hist) { lo = Math.min(lo, x.p); hi = Math.max(hi, x.p); sum += x.p; }
@@ -1967,13 +2016,16 @@
     const here = 1 - saleFees() / 100, there = 1 - saleFees(true) / 100;
     return there > 0 ? Math.max(0, Math.round((here / there - 1) * 100)) : 0;
   }
-  // A tag for an item that's cheaper to buy, or better to sell, on the World Market.
+  // Tags for an item that's cheaper to buy, or should be sold, on the World Market.
   function worldBetter(it) {
-    if (!it || it.bound) return '';
+    if (!it || it.bound) return [];
     const p = priceInfo(it).use, w = worldInfo(it).use;
-    if (!(p > 0) || !(w > 0)) return '';
-    if (w < p) return 'Cheaper on the World Market';
-    return w * (1 - saleFees(true) / 100) > p * (1 - saleFees() / 100) ? 'Sells better on the World Market' : '';
+    if (!(p > 0) || !(w > 0)) return [];
+    const out = [];
+    if (w < p) out.push('Cheaper on the World Market');
+    const s = sellPick(it);
+    if (s && s.world) out.push('Sell on the World Market');
+    return out;
   }
 
   function niceTicks(min, max, n) {
@@ -4089,7 +4141,7 @@
     'plan-g': t => { UI.planGather = t.checked; saveUI(); later(); },
     'rk-craft': t => { UI.canCraft = t.checked; UI.rankShow = PAGE; saveUI(); later(); },
     'rk-afford': t => { UI.affordOnly = t.checked; UI.rankShow = PAGE; saveUI(); later(); },
-    'rk-sitting': t => { UI.skipSitting = t.checked; UI.rankShow = PAGE; saveUI(); later(); },
+    'rk-sitting': t => { UI.rankSitting = t.checked; UI.rankShow = PAGE; saveUI(); later(); },
     budget: t => {
       const raw = t.value.trim(), v = num(raw);
       if (raw && !(v > 0)) toast('Enter a budget like 10m, 500k or 10,000,000.');
