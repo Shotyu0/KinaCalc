@@ -13,6 +13,9 @@
     // When two procs show at once (Plentiful Harvest and Ore Appraiser), their icons stack: the second
     // sits 26 pixels higher, and either one can be the x2 orb.
     iconHi: [344, 14, 376, 40], x2Hi: [360, 31, 373, 41],
+    // Appraiser's icon flashes a white ring as it appears, which reaches into the x2 box; its left edge
+    // runs through here. Plentiful Harvest's x2 is white only at the icon's lower right.
+    ring: [350, 48, 356, 62], ringHi: [350, 22, 356, 36],
     // Lady Luck's badge (a proc that raises the success chance) takes the orb's spot: a blue strip with
     // white text from about x 312, whose "ck" falls in the x2 box. This is the "Lady" part.
     luck: [318, 49, 342, 61],
@@ -110,8 +113,11 @@
   // The empty bar track is see-through, so bright ground behind it (sand under a Fine panel) lifts it to
   // about 70.
   const dark = c => Math.max(c[0], c[1], c[2]) < 100;
-  // Success fill: blue while filling, white or lilac when it jumps, cyan when complete.
-  const sFill = c => (c[2] > 200 && c[1] > 120 && c[0] < 140) || (c[1] > 200 && c[2] > 200) || (c[0] > 150 && c[2] > 180 && c[1] > 140);
+  // Success fill: blue while filling; when it jumps or completes, white, then lilac, then purple (about
+  // 135/95/220) back to blue; cyan when complete. A purple frame missed between two others at 1.5 frames a
+  // second made the popup look closed and split a craft in two.
+  const sFill = c => (c[2] > 200 && c[1] > 120 && c[0] < 140) || (c[1] > 200 && c[2] > 200) || (c[0] > 150 && c[2] > 180 && c[1] > 140) ||
+    (c[2] > 180 && c[2] - c[1] > 60 && c[0] > 100);
   const sDone = c => c[1] > 220 && c[2] > 220 && c[0] < 170;
   // Fail fill: orange while filling, yellow when complete. The orange is brighter on some screens
   // (230/141/14 against 204/103/0), so it's told by red well above green.
@@ -196,12 +202,15 @@
     // The upper slot is above the panel, where plants behind it show through, so a stacked icon there
     // counts only with one below it and when it's as solid as one (they give 170 or more).
     const orbLo = count(px, L.icon, green) >= 60, orbHi = orbLo && count(px, L.iconHi, green) >= 150;
+    const x2Lo = x2At(L.x2, orbLo && !luck), x2Up = x2At(L.x2Hi, orbHi), pale = c => Math.min(c[0], c[1], c[2]) > 150;
     return {
       present: true, s: s.frac, f: fl.frac, grade: g.name, gradeRgb: g.rgb, icon: itemIcon(px), item: m && !m.near ? m : null, near: !!(m && m.near), blue: panelBlue(px),
       orb: orbLo || orbHi,
       // The white "x2" on the Plentiful Harvest orb, in whichever slot has a green icon. The Ore Appraiser
       // icon shows in the same spot without it, and Lady Luck's text runs through the lower one.
-      luck: luck, x2: x2At(L.x2, orbLo && !luck) || x2At(L.x2Hi, orbHi),
+      luck: luck, x2: x2Lo || x2Up,
+      // The x2 came with Appraiser's white ring, so it may be the ring alone.
+      ring: (x2Lo && count(px, L.ring, pale) >= 4) || (x2Up && count(px, L.ringHi, pale) >= 4),
       sDone: count(px, [L.scanX0, L.sRow - 2, L.barX1 - 4, L.sRow + 2], sDone) > span,
       fDone: count(px, [L.scanX0, L.fRow - 2, L.barX1 - 4, L.fRow + 2], fDone) > span
     };
@@ -213,7 +222,9 @@
   // the grade the node rolled.
   const REVEAL = 0.8;
   // How long the x2 must stay to count as a double. On a double it shows for over a second; the Ore
-  // Appraiser icon can flash white in its spot for a frame as it appears.
+  // Appraiser icon can flash white in its spot for a frame as it appears. When the popup closes soon after
+  // (a node's last extraction) at 2 or 3 frames a second, the x2 may be caught in one frame only: that
+  // counts when it came without Appraiser's ring and the icon wasn't then seen without it.
   const X2_HOLD = 0.3;
 
   // Turns readings into extractions, grouped into nodes of up to three. feed(seconds, reading).
@@ -228,7 +239,7 @@
   //   odd        reasons it's worth a second look, for a problem report
   // opts.mode 'craft' reads the crafting popup, which has no item to name: only a craft cut short is odd.
   function tracker(opts) {
-    opts = Object.assign({ nodeGap: 3, full: 0.97, lost: 0.6 }, opts || {});
+    opts = Object.assign({ nodeGap: 3, full: 0.97, lost: 0.6, goneAfter: 2 }, opts || {});
     const ex = [], nodes = [];
     let cur = null, lastSeen = -Infinity;
     const mode = list => {
@@ -238,6 +249,9 @@
     };
     function close(t, how) {
       if (!cur) return;
+      // Seen in one frame and never finished: the scenery passed for the popup (a white streak of light
+      // across the labels did once). Nothing to count.
+      if (!cur.result && cur.seen.length < 2) { cur = null; return; }
       cur.closedBy = how;
       cur.blue = cur.blues * 2 > cur.seen.length;
       cur.luck = cur.lucks >= 2;
@@ -264,8 +278,9 @@
         else if (openSure != null && (cur.result !== 'success' || !after.length || cur.grade === ICONS[openSure].grade)) { cur.item = ICONS[openSure].names; if (cur.result === 'success') cur.grade = ICONS[openSure].grade; }
       }
       cur.tierUp = cur.result === 'success' && cur.grade in RANK && cur.openGrade in RANK && RANK[cur.grade] > RANK[cur.openGrade];
-      cur.qty = cur.result === 'success' ? (cur.x2 >= 2 && cur.x2Last - cur.x2First >= X2_HOLD ? 2 : 1) : 0;
-      delete cur.x2First; delete cur.x2Last;
+      const held = cur.x2 >= 2 && cur.x2Last - cur.x2First >= X2_HOLD, glimpsed = cur.x2 >= 1 && !cur.x2Ring && !cur.orbAfter;
+      cur.qty = cur.result === 'success' ? (held || glimpsed ? 2 : 1) : 0;
+      delete cur.x2First; delete cur.x2Last; delete cur.x2Ring; delete cur.orbAfter;
       // A title color that matched no grade, as hex, so it can be added.
       if (!cur.grade && cur.oddRgb) cur.titleColor = '#' + cur.oddRgb.map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
       delete cur.oddRgb;
@@ -295,8 +310,19 @@
       if (opts.onDone) opts.onDone(cur);
       cur = null;
     }
+    // The popup counts as gone after lost seconds unseen, and at least two frames in a row unless it's been
+    // longer than goneAfter: at 1.5 frames a second, one frame that didn't read (an animation, a flash)
+    // is already more than lost, and it would split a craft or an extraction in two.
+    let misses = 0, lastBars = 0;
     function feed(t, r) {
-      if (!r.present) { if (cur && t - lastSeen > opts.lost) close(lastSeen, 'gone'); return; }
+      if (!r.present) {
+        misses++;
+        if (cur && t - lastSeen > opts.lost && (misses >= 2 || t - lastSeen > opts.goneAfter)) close(lastSeen, 'gone');
+        return;
+      }
+      // Bars lower than before an unread frame, with no result yet, mean a new popup.
+      if (cur && misses && !cur.result && r.s + r.f < lastBars - 0.15) close(lastSeen, 'gone');
+      misses = 0; lastBars = r.s + r.f;
       lastSeen = t;
       // Empty bars after a result: the next extraction at the same node has started. Empty means none of
       // either bar shows past its label, so one misread frame of a full bar doesn't end it.
@@ -320,7 +346,8 @@
       // A double needs the green orb and its x2 together: Ore Appraiser's icon is green without the x2,
       // and the edge of a Fine panel can read as white without any green.
       if (cur.result === 'success') {
-        if (r.x2 && r.orb) { cur.x2++; if (cur.x2First == null) cur.x2First = t; cur.x2Last = t; }
+        if (r.x2 && r.orb) { cur.x2++; if (cur.x2First == null) cur.x2First = t; cur.x2Last = t; if (r.ring) cur.x2Ring = true; }
+        else if (r.orb && cur.x2First != null) cur.orbAfter = true;
         if (r.orb) cur.orb = true;
       }
     }
