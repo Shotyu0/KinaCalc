@@ -70,7 +70,7 @@
 
   let CAT = { recipes: [] }; // loaded from data/catalog.json at startup
   let GATHERABLE = null; // names of materials gathered from nodes, from data/gather-icons.json
-  const BUILD = '2026-11-30b'; // shown in the footer, to tell which version a browser is running
+  const BUILD = '2026-11-30c'; // shown in the footer, to tell which version a browser is running
 
   /* ---------- formatting ---------- */
   const NF0 = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
@@ -2726,10 +2726,10 @@
   // extraction is matched to a kind of node by its item icon, so a route with several kinds of node is
   // saved as one session per node. The clock runs from the moment the screen is shared.
   // States: off, asking (share prompt), calibrate (find the popup), tracking, finishing, review.
-  const LS_BOX = 'kina-ledger:livebox:v1', LS_BOX_CRAFT = 'kina-ledger:livebox-craft:v1';
+  const LS_BOX = 'kina-ledger:livebox:v1', LS_BOX_CRAFT = 'kina-ledger:livebox-craft:v1', LS_PICK = 'kina-ledger:livepick:v1';
   const LS_ICONS = 'kina-ledger:itemicons:v1';
   const LIVE_EMPTY = { stream: null, worker: null, ex: [], kinds: [], started: 0, ended: 0, pausedAt: 0, pausedMs: 0, reading: null, snap: null, rough: null, view: null, nodeOf: null, problems: [], count: 0, timer: null, countTimer: null, finTimer: null, save: false,
-    firstSeen: 0, firstPaused: 0, fromFirst: false, lastFrameAt: 0, lastPresentAt: 0, trackingSince: 0, size: null, perf: null, limit: 0 };
+    firstSeen: 0, firstPaused: 0, fromFirst: false, lastFrameAt: 0, lastPresentAt: 0, trackingSince: 0, size: null, perf: null, limit: 0, pickOff: null };
   const LIVE = Object.assign({}, LIVE_EMPTY);
   function liveSupported() { return !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia && window.MediaStreamTrackProcessor && window.Worker && window.OffscreenCanvas); }
   // Where the popup sits on your screen, as fractions of the shared screen. Kept in this browser.
@@ -2745,6 +2745,16 @@
     if (b.fw > 0 && b.fh > 0) { o.fw = b.fw; o.fh = b.fh; }
     try { localStorage.setItem(mode === 'craft' ? LS_BOX_CRAFT : LS_BOX, JSON.stringify(o)); } catch (_) {}
   }
+  // Where the pickup popup sits (the item and count shown after each gather), as fractions of the shared
+  // screen, with where its text sits inside, from setup. Kept in this browser.
+  function livePick() {
+    try {
+      const p = JSON.parse(localStorage.getItem(LS_PICK) || 'null'), g = p && p.geo;
+      return p && ['x', 'y', 'w', 'h'].every(k => typeof p[k] === 'number' && p[k] >= 0 && p[k] <= 1) && p.fw > 0 && p.fh > 0 &&
+        g && ['left', 'top', 'bot', 's'].every(k => typeof g[k] === 'number' && isFinite(g[k])) ? p : null;
+    } catch (_) { return null; }
+  }
+  function saveLivePick(p) { try { if (p) localStorage.setItem(LS_PICK, JSON.stringify(p)); else localStorage.removeItem(LS_PICK); } catch (_) {} }
   // The gathering timer: minutes of gathering after which tracking stops and saves itself. Remembered in
   // this browser; 0 for none.
   const LS_LIMIT = 'kina-ledger:livelimit:v1';
@@ -2857,7 +2867,7 @@
     // "Stop sharing" in the browser's own bar ends the session too.
     track.addEventListener('ended', () => { if (UI.live.state === 'tracking' || UI.live.state === 'calibrate') liveStop(false); });
     const box = liveBox(UI.live.mode);
-    worker.postMessage({ type: 'start', readable: processor.readable, box: box, version: BUILD, mode: UI.live.mode }, [processor.readable]);
+    worker.postMessage({ type: 'start', readable: processor.readable, box: box, pick: UI.live.mode === 'gather' ? livePick() : null, version: BUILD, mode: UI.live.mode }, [processor.readable]);
     if (box) liveTracking(); else { UI.live.state = 'calibrate'; render(); }
   }
   function liveTracking() {
@@ -2937,6 +2947,11 @@
     if (m.type === 'snapshot') {
       if (LIVE.snap) LIVE.snap.bmp.close();
       LIVE.snap = { bmp: m.bitmap, w: m.w, h: m.h }; LIVE.rough = null; LIVE.view = null; UI.live.found = null;
+      if (m.purpose === 'pick') { if (UI.live.pick) UI.live.pick = { step: 'draw' }; else { LIVE.snap.bmp.close(); LIVE.snap = null; } }
+      render();
+    } else if (m.type === 'pick-located') {
+      UI.live.locating = false;
+      if (UI.live.pick) UI.live.pick.found = { pick: m.pick, r: m.reading };
       render();
     } else if (m.type === 'located') {
       UI.live.locating = false;
@@ -2953,6 +2968,9 @@
       // A box found on a different size of picture (a window shared instead of the screen) is in the wrong
       // place, so find the popup again.
       LIVE.size = { w: m.w, h: m.h };
+      // The pickup box likewise; it's left off until it's found again.
+      const pk = UI.live.mode === 'gather' ? livePick() : null;
+      if (pk && LIVE.worker && (Math.abs(pk.fw - m.w) > 2 || Math.abs(pk.fh - m.h) > 2)) { LIVE.worker.postMessage({ type: 'pick-box', pick: null }); LIVE.pickOff = 'size'; scheduleRender(); }
       const b = liveBox(UI.live.mode);
       if (UI.live.state === 'tracking' && LIVE.worker && b && b.fw && (Math.abs(b.fw - m.w) > 2 || Math.abs(b.fh - m.h) > 2)) {
         LIVE.worker.postMessage({ type: 'box', box: null });
@@ -3142,7 +3160,7 @@
     const icon = k => k.img ? '<img class="kind-icon" src="' + esc(k.img) + '" alt="">' : '<span class="kind-icon"></span>';
     const recent = LIVE.ex.slice(-5).reverse().map(e => '<li>' + (kinds.length > 1 ? esc(kindLabel(LIVE.kinds[e.kind])) + ': ' : '') +
       (e.result === 'success' ? (e.tierUp ? esc(itemTxt(e.openItem, e.openGrade, e.material)) + ' → ' + esc(itemTxt(e.item, e.grade, e.material)) + ' (Appraiser)'
-        : esc(itemTxt(e.item, e.grade, e.material)) + (!e.item && !e.grade && e.titleColor ? ', title color ' + e.titleColor : '')) + ' ×' + e.qty
+        : esc(itemTxt(e.item, e.grade, e.material)) + (!e.item && !e.grade && e.titleColor ? ', title color ' + e.titleColor : '')) + ' ×' + e.qty + pickNote(e)
         : e.result === 'fail' ? '<span class="loss">Failed</span>' + (e.openGrade ? ' (' + esc(e.openGrade) + ')' : '') : 'Stopped early') +
       ' · ' + NF1.format(e.end - e.start) + ' s</li>').join('');
     const opened = {};
@@ -3150,7 +3168,7 @@
     const upTotal = liveSecs(), up = LIVE.ex.length && upTotal > 0 ? Object.assign({ total: upTotal }, timeSplit(LIVE.ex, upTotal, () => 1).get(1)) : null;
     const title = st === 'review' ? (naming ? 'Which node was each?' : 'Sharing stopped. Save this session?') : st === 'finishing' ? 'Finishing…' : (paused ? 'Paused: ' : 'Tracking ') + (kinds.length > 1 ? 'a mixed route' : name);
     let h = '<section class="panel live"><div class="toolbar"><h2 class="sec-h">' + title + '</h2>' + clock + '</div>' +
-      (st === 'tracking' ? '<p class="live-status" id="live-status">' + esc(liveStatusTxt()) + '</p><p class="help" id="live-perf">' + esc(perfTxt()) + '</p>' : '') +
+      (st === 'tracking' ? '<p class="live-status" id="live-status">' + esc(liveStatusTxt()) + '</p><p class="help" id="live-perf">' + esc(perfTxt()) + '</p>' + pickHTML() : '') +
       '<dl class="statrow">' + stat('Extractions', NF0.format(sum.x)) + stat('Succeeded', sum.x ? pct(sum.ok / sum.x, 0) : '—') + stat('Doubled', sum.ok ? pct(sum.d / sum.ok, 0) : '—') +
       stat('Tiered up', sum.ok ? pct(sum.u / sum.ok, 0) : '—') + stat('Per extraction', sum.x ? NF1.format(sum.sec / sum.x) + ' s' : '—') +
       stat('Active', up ? pct(up.act / up.total, 0) : '—') + stat('Items', items(sum)) + '</dl>' +
@@ -3209,6 +3227,43 @@
         '<button class="btn ghost danger' + (UI.confirm === 'live-discard' ? ' armed' : '') + '" data-act="live-discard">' + (UI.confirm === 'live-discard' ? 'Click again to discard' : 'Discard') + '</button></div>';
     }
     return h + '</section>';
+  }
+  // The pickup check: after each gather the game shows the item and count it gave ("Fine Orichalcum Ore
+  // x2"), and the tracker reads that too, to check its own reading of the gathering popup.
+  // Setup's snapshot isn't needed once it's done, and mustn't stand in for the gathering popup's.
+  function pickSnapDone() { if (LIVE.snap) LIVE.snap.bmp.close(); LIVE.snap = null; LIVE.view = null; LIVE.rough = null; }
+  function pickNote(e) {
+    if (e.read) return ' <span class="help">(from the pickup popup; the gathering popup read ' + esc(e.read.grade || 'no grade') + ' ×' + e.read.qty + ')</span>';
+    return e.pickup && !e.pickup.unsure ? ' <span class="pick-ok" title="The pickup popup agrees">✓</span>' : '';
+  }
+  function pickHTML() {
+    if (UI.live.mode !== 'gather') return '';
+    const p = UI.live.pick, on = !!livePick() && !LIVE.pickOff;
+    if (p && p.step === 'wait') {
+      return '<div class="live-pick"><p><strong>Setting up the pickup check.</strong> Gather once. Two seconds after it succeeds, a snapshot is taken while the pickup popup shows what you got.</p>' +
+        '<div class="row-gap"><button class="btn ghost" data-act="pick-cancel">Cancel</button></div></div>';
+    }
+    if (p) {
+      const f = p.found;
+      return '<div class="live-pick"><p><strong>Drag a box around the pickup popup</strong>, the item’s icon and name, with some room to the right for longer names. Click it first to zoom in.</p>' +
+        '<div class="row-gap">' + (LIVE.view ? '<button class="btn" data-act="live-unzoom">Zoom out</button>' : '') + '<button class="btn ghost" data-act="pick-setup">Snapshot after the next gather</button><button class="btn ghost" data-act="pick-cancel">Cancel</button></div>' +
+        '<canvas id="live-snap" class="live-snap" aria-label="Snapshot of your screen. Drag a box around the pickup popup."></canvas>' +
+        (UI.live.locating ? '<p class="help">Looking for it…</p>' : '') +
+        (f ? (f.pick ? '<div class="live-found"><canvas id="live-pickzoom" class="live-zoom" width="380" height="60" aria-hidden="true"></canvas><div class="live-found-txt"><p><strong>Found it.</strong> It reads ' + esc(f.r.grade) + ' ×' + f.r.count + '.</p>' +
+            '<div class="row-gap"><button class="btn primary" data-act="pick-use">Use this</button></div></div></div>'
+          : '<p class="note loss">Couldn’t read a pickup popup in that box. Check that the snapshot shows it, then drag again, or take a snapshot after the next gather.</p>') : '') + '</div>';
+    }
+    if (!on) {
+      return '<div class="live-pick"><p class="help"><strong>Pickup check: off.</strong> After each gather the game shows what you got, like “Fine Orichalcum Ore x2”. The tracker can read that too, to check its own reading of the grade and doubles.' +
+        (LIVE.pickOff === 'size' ? ' It was turned off because what you shared is a different size from when it was set up.' : '') + '</p>' +
+        '<div class="row-gap"><button class="btn" data-act="pick-setup">Set up the pickup check</button></div></div>';
+    }
+    const ok = LIVE.ex.filter(e => e.result === 'success' && e.pickup !== undefined), seen = ok.filter(e => e.pickup && !e.pickup.unsure), fixed = ok.filter(e => e.read);
+    const last3 = ok.slice(-3), lost = last3.length === 3 && last3.every(e => e.pickup === null);
+    return '<div class="live-pick"><p class="help"><strong>Pickup check: on.</strong> ' +
+      (ok.length ? 'It read the pickup popup for ' + NF0.format(seen.length) + ' of ' + NF0.format(ok.length) + (ok.length === 1 ? ' success' : ' successes') + (fixed.length ? ', and corrected ' + plural(fixed.length, 'reading') + ' from it' : '') + '.' : 'It reads the pickup popup for a few seconds after each success.') +
+      (lost ? ' It hasn’t seen the popup after the last 3 gathers: if it moved, find it again.' : '') + '</p>' +
+      '<div class="row-gap"><button class="btn ghost" data-act="pick-setup">Find it again</button><button class="btn ghost" data-act="pick-off">Turn it off</button></div></div>';
   }
   function liveCanSend() { return S.mode === 'db' && !!S.email && !!DB; }
   // Sends problem pictures to the owner. Each counts as sent once the database has it; a refused one stays
@@ -3277,6 +3332,18 @@
       c.setLineDash([3 * lw, 2 * lw]); c.lineWidth = lw; c.strokeStyle = css.getPropertyValue('--gold').trim() || '#c89b3c';
       c.strokeRect((LIVE.rough.x - v.x) * k, (LIVE.rough.y - v.y) * k, LIVE.rough.w * k, LIVE.rough.h * k);
     }
+    const pf = UI.live.pick && UI.live.pick.found && UI.live.pick.found.pick;
+    if (pf) {
+      c.setLineDash([]); c.lineWidth = lw; c.strokeStyle = css.getPropertyValue('--gain').trim() || '#2e9e4f';
+      c.strokeRect((pf.x * s.w - v.x) * k, (pf.y * s.h - v.y) * k, pf.w * s.w * k, pf.h * s.h * k);
+      const z = document.getElementById('live-pickzoom');
+      if (z) {
+        const zw = Math.min(380, Math.round(pf.w * s.w * 2)), zh = Math.max(1, Math.round(zw * pf.h * s.h / (pf.w * s.w)));
+        if (z.width !== zw || z.height !== zh) { z.width = zw; z.height = zh; }
+        const zc = z.getContext('2d'); zc.imageSmoothingEnabled = false;
+        zc.drawImage(s.bmp, pf.x * s.w, pf.y * s.h, pf.w * s.w, pf.h * s.h, 0, 0, zw, zh);
+      }
+    }
     const fd = UI.live.found;
     if (fd && fd.box) {
       c.setLineDash([]); c.lineWidth = lw; c.strokeStyle = css.getPropertyValue('--gain').trim() || '#2e9e4f';
@@ -3322,7 +3389,8 @@
     }
     if (r.w < 30 || r.h < 10 || !LIVE.worker) { LIVE.rough = null; drawLive(); return; }
     UI.live.locating = true; UI.live.found = null;
-    LIVE.worker.postMessage({ type: 'locate', rough: r });
+    if (UI.live.pick) { UI.live.pick.found = null; LIVE.worker.postMessage({ type: 'pick-locate', rough: r }); }
+    else LIVE.worker.postMessage({ type: 'locate', rough: r });
     render();
   });
   window.addEventListener('beforeunload', e => { if (LIVE.ex.length && UI.live.state !== 'off') { e.preventDefault(); e.returnValue = ''; } });
@@ -3904,8 +3972,34 @@
       LIVE.worker.postMessage({ type: 'box', box: fd.box });
       liveTracking();
     },
+    'pick-setup': () => {
+      if (!LIVE.worker) return;
+      UI.live.pick = { step: 'wait' }; UI.live.locating = false; LIVE.view = null; LIVE.rough = null;
+      LIVE.worker.postMessage({ type: 'pick-snap' });
+      render();
+    },
+    'pick-cancel': () => {
+      UI.live.pick = null; UI.live.locating = false; pickSnapDone();
+      if (LIVE.worker) LIVE.worker.postMessage({ type: 'pick-snap', cancel: true });
+      render();
+    },
+    'pick-use': () => {
+      const f = UI.live.pick && UI.live.pick.found;
+      if (!f || !f.pick || !LIVE.worker) return;
+      saveLivePick(f.pick); LIVE.pickOff = null;
+      LIVE.worker.postMessage({ type: 'pick-box', pick: f.pick });
+      UI.live.pick = null; pickSnapDone();
+      toast('The pickup check is on. It’s remembered in this browser.');
+      render();
+    },
+    'pick-off': () => {
+      saveLivePick(null); LIVE.pickOff = null;
+      if (LIVE.worker) LIVE.worker.postMessage({ type: 'pick-box', pick: null });
+      render();
+    },
     'live-recal': () => {
       if (!LIVE.worker) return;
+      if (UI.live.pick) { UI.live.pick = null; LIVE.worker.postMessage({ type: 'pick-snap', cancel: true }); }
       LIVE.worker.postMessage({ type: 'box', box: null });
       UI.live.state = 'calibrate'; UI.live.found = null;
       render();

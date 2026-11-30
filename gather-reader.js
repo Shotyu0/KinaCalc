@@ -238,6 +238,11 @@
   // (a node's last extraction) at 2 or 3 frames a second, the x2 may be caught in one frame only: that
   // counts when it came without Appraiser's ring and the icon wasn't then seen without it.
   const X2_HOLD = 0.3;
+  // The pickup popup shows 0.4 to 1.7 seconds after its success (PICK_AFTER allows for slow tracking) and
+  // stays about 2. A success waits PICK_WAIT seconds for it; a gap of PICK_GAP ends one.
+  const PICK_AFTER = 3.5, PICK_WAIT = 5, PICK_GAP = 0.8;
+  // Reasons kept only to confirm by eye, which an agreeing pickup popup confirms.
+  const CONFIRMED = /^(tier-up|Pure grade|Radiant grade|green icon without x2|grade not recognized)$/;
 
   // Turns readings into extractions, grouped into nodes of up to three. feed(seconds, reading).
   // opts.onDone(extraction) is called as each one finishes. Each extraction has:
@@ -249,11 +254,19 @@
   //              material, when only that much was sure
   //   luck       whether Lady Luck's badge showed (a proc that raises the success chance)
   //   odd        reasons it's worth a second look, for a problem report
+  //   pickup     with the pickup popup read too (opts.pickup), what it said on a success ({ grade, qty }),
+  //              or null when it wasn't seen; read, what the gathering popup said when the pickup popup
+  //              disagreed and was taken instead
   // opts.mode 'craft' reads the crafting popup, which has no item to name: only a craft cut short is odd.
+  // pickup(seconds, readPickup result) feeds the pickup popup; wantsPickup() says when it's worth reading.
   function tracker(opts) {
     opts = Object.assign({ nodeGap: 3, full: 0.97, lost: 0.6, goneAfter: 2 }, opts || {});
     const ex = [], nodes = [];
     let cur = null, lastSeen = -Infinity;
+    // Each success waits for its pickup popup (up to PICK_WAIT seconds after it) before it goes out, and
+    // what finished after it waits its turn. now is the latest time fed.
+    let pickOn = !!opts.pickup && opts.mode !== 'craft', now = -Infinity, toast = null, lastSuccess = -Infinity;
+    const out = [];
     const mode = list => {
       const m = new Map(); let best = null;
       for (const v of list) { m.set(v, (m.get(v) || 0) + 1); if (!best || m.get(v) > m.get(best)) best = v; }
@@ -319,17 +332,98 @@
       if (node && cur.start - node.lastEnd <= opts.nodeGap && node.ex.length < 3) { node.ex.push(cur); node.lastEnd = cur.end; }
       else nodes.push({ start: cur.start, lastEnd: cur.end, ex: [cur] });
       cur.node = nodes.length;
-      if (opts.onDone) opts.onDone(cur);
+      if (cur.result === 'success') { lastSuccess = cur.resultAt; if (pickOn) cur._wait = cur.resultAt + PICK_WAIT; }
+      out.push(cur);
       cur = null;
+      release(false);
     }
+    // Sends out what's done, in order: a success once its pickup popup has been read or it's waited long
+    // enough. force sends everything.
+    function release(force) {
+      if (toast && (force || now - toast.last > PICK_GAP)) endToast();
+      while (out.length) {
+        const e = out[0];
+        if (!force && e._wait != null && !e._pick && now < e._wait) break;
+        // Its popup may still be showing as the wait ends: take what's been read of it.
+        if (e._wait != null && !e._pick && toast) endToast();
+        out.shift();
+        if (e._wait != null) settlePick(e);
+        delete e._wait; delete e._pick;
+        if (opts.onDone) opts.onDone(e);
+      }
+    }
+    // One pickup popup, from its first frame to its last: what most of its settled frames said, given to the
+    // latest success before it that has none yet. It shows within 2 seconds of its success, before the next
+    // one can finish, so a missed popup doesn't pass its place to the next.
+    function endToast() {
+      const tt = toast; toast = null;
+      if (!tt || !tt.reads.length) return;
+      const n = new Map(); let best = null;
+      for (const r of tt.reads) { const k = r.g + ' ' + r.c; n.set(k, (n.get(k) || 0) + 1); if (!best || n.get(k) > n.get(best)) best = k; }
+      const sp = best.indexOf(' '), v = { grade: best.slice(0, sp), qty: +best.slice(sp + 1), n: n.get(best), of: tt.reads.length };
+      v.sure = v.of === 1 || (v.n >= 2 && v.n >= 0.6 * v.of);
+      let e = null;
+      for (const x of out.concat(cur && cur.result === 'success' ? [cur] : [])) {
+        if (x.result === 'success' && !x._pick && x.resultAt <= tt.start + 0.8 && tt.start - x.resultAt <= PICK_AFTER) e = x;
+      }
+      if (e) e._pick = v;
+    }
+    // Compares a success with its pickup popup. The popup's text is the game's own word on the grade and
+    // count, so when it disagrees it's taken, and the extraction is reported. When it agrees, the rare
+    // cases kept to confirm by eye are confirmed.
+    function settlePick(e) {
+      const p = e._pick;
+      if (!p) { e.pickup = null; return; }
+      e.pickup = { grade: p.grade, qty: p.qty, frames: p.n + '/' + p.of };
+      if (!p.sure) { e.pickup.unsure = true; return; }
+      const gradeOff = p.grade !== e.grade, qtyOff = p.qty !== e.qty;
+      if (!gradeOff && !qtyOff) { e.odd = e.odd.filter(r => !CONFIRMED.test(r)); return; }
+      e.read = { grade: e.grade || null, qty: e.qty };
+      if (gradeOff) {
+        // The same icon in the new grade, when it's known.
+        const regrade = names => {
+          if (!names || !ICONS) return null;
+          const i = ICONS.findIndex(ic => ic.names[0] === names[0]);
+          const j = i < 0 ? -1 : ICONS.findIndex(ic => ic.family === ICONS[i].family && ic.grade === p.grade);
+          return j < 0 ? null : ICONS[j].names;
+        };
+        // Without a tier-up seen, the title was misread from the start, so the grade it opened at goes too.
+        if (!e.tierUp) {
+          e.openGrade = p.grade;
+          if (e.openItem) { const o = regrade(e.openItem); if (o) e.openItem = o; else delete e.openItem; }
+        }
+        if (e.item) { const it = regrade(e.item); if (it) e.item = it; else delete e.item; }
+        e.grade = p.grade;
+        e.tierUp = e.openGrade in RANK && RANK[e.grade] > RANK[e.openGrade];
+      }
+      e.qty = p.qty;
+      e.odd.push('pickup popup disagrees');
+    }
+    // The pickup popup's reading. A popup is one run of frames that show it; a gap ends it.
+    function pickup(t, p) {
+      now = Math.max(now, t);
+      if (pickOn && p && p.present) {
+        if (toast && t - toast.last > PICK_GAP) endToast();
+        if (!toast) toast = { start: t, last: t, reads: [] };
+        toast.last = t;
+        if (p.settled && p.count != null) toast.reads.push({ g: p.grade, c: p.count });
+      }
+      release(false);
+    }
+    // Worth reading the pickup popup: a success is showing, waiting for its popup, or one is being read.
+    function wantsPickup() { return pickOn && (!!toast || !!(cur && cur.result === 'success') || out.some(e => e._wait != null && !e._pick)); }
+    function setPickup(on) { pickOn = !!on && opts.mode !== 'craft'; if (!pickOn) { for (const e of out) delete e._wait; release(true); } }
+    function lastSuccessAt() { return cur && cur.result === 'success' ? cur.resultAt : lastSuccess; }
     // The popup counts as gone after lost seconds unseen, and at least two frames in a row unless it's been
     // longer than goneAfter: at 1.5 frames a second, one frame that didn't read (an animation, a flash)
     // is already more than lost, and it would split a craft or an extraction in two.
     let misses = 0, lastBars = 0;
     function feed(t, r) {
+      now = Math.max(now, t);
       if (!r.present) {
         misses++;
         if (cur && t - lastSeen > opts.lost && (misses >= 2 || t - lastSeen > opts.goneAfter)) close(lastSeen, 'gone');
+        release(false);
         return;
       }
       // Bars lower than before an unread frame, with no result yet, mean a new popup.
@@ -362,9 +456,10 @@
         else if (r.orb && cur.x2First != null) cur.orbAfter = true;
         if (r.orb) cur.orb = true;
       }
+      release(false);
     }
-    function finish(t) { close(t, 'end'); return { extractions: ex, nodes: nodes }; }
-    return { feed: feed, finish: finish };
+    function finish(t) { close(t, 'end'); release(true); return { extractions: ex, nodes: nodes }; }
+    return { feed: feed, finish: finish, pickup: pickup, wantsPickup: wantsPickup, setPickup: setPickup, lastSuccessAt: lastSuccessAt };
   }
 
   // Totals for a set of extractions. byOpen counts attempts and successes by the grade each opened at,
@@ -533,6 +628,164 @@
   }
   function iconName(i) { return ICONS && ICONS[i] ? ICONS[i].names[0] : null; }
 
-  const api = { read: read, tracker: tracker, summarize: summarize, crafts: crafts, craftSummary: craftSummary, locate: locate, useIcons: useIcons, iconName: iconName, iconDist: iconDist, ICON_SAME: ICON_SAME, ITEM_BOX: L.item, REF_W: REF_W, REF_H: REF_H };
+  // The pickup popup. After a successful gather the game shows what it gave: the item's icon, then its
+  // name in its grade's color and the count ("Fine Orichalcum Ore x2"). It slides in from the right,
+  // settles in the same place every time, and stays about 2 seconds. The text is about 7 pixels tall at a
+  // UI scale (s) of 1, where the gathering popup is 380 pixels wide. Frames are read at the screen's own
+  // size, since the text is so small. geo is where the text sits in the box, from setup: left, the first
+  // letter's column, and top and bot, the text's rows.
+  const PICK_COLOR = {
+    Common: c => Math.min(c[0], c[1], c[2]) > 120 && Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]) < 45,
+    Fine: c => c[1] > 110 && c[1] > c[0] + 45 && c[1] > c[2] + 35,
+    Pure: c => c[2] > 140 && c[2] > c[0] + 60,
+    Radiant: c => c[0] > 130 && c[0] > c[2] + 45 && c[1] > c[2] + 30
+  };
+  // Looser, for telling the text's own columns from scenery: thin strokes come out dimmer.
+  const PICK_LOOSE = {
+    Common: c => Math.min(c[0], c[1], c[2]) > 90 && Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]) < 50,
+    Fine: c => c[1] > 90 && c[1] > c[0] + 30 && c[1] > c[2] + 20,
+    Pure: c => c[2] > 110 && c[2] > c[0] + 40,
+    Radiant: c => c[0] > 110 && c[0] > c[2] + 35 && c[1] > c[2] + 20
+  };
+  // Letters: pixels brighter by 45 than the darkest within R (the text has a dark outline), in rows
+  // y0..y1. Returns a lookup by (x, y).
+  function pickInk(f, y0, y1, R) {
+    const W = f.w, ch = f.ch || 4, d = f.data, ya = Math.max(0, y0 - R), yb = Math.min(f.h - 1, y1 + R), h = yb - ya + 1;
+    const lum = new Uint8Array(W * h), across = new Uint8Array(W * h), ink = new Uint8Array(W * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < W; x++) { const k = ((ya + y) * W + x) * ch; lum[y * W + x] = Math.max(d[k], d[k + 1], d[k + 2]); }
+    for (let y = 0; y < h; y++) for (let x = 0; x < W; x++) { let m = 255; for (let dx = -R; dx <= R; dx++) { const xx = x + dx; if (xx >= 0 && xx < W) m = Math.min(m, lum[y * W + xx]); } across[y * W + x] = m; }
+    for (let y = Math.max(0, y0 - ya); y <= Math.min(h - 1, y1 - ya); y++) for (let x = R; x < W - R; x++) {
+      const v = lum[y * W + x];
+      if (v < 70) continue;
+      let m = 255; for (let dy = -R; dy <= R; dy++) { const yy = y + dy; if (yy >= 0 && yy < h) m = Math.min(m, across[yy * W + x]); }
+      if (v - m >= 45) ink[y * W + x] = 1;
+    }
+    return (x, y) => x >= 0 && x < W && y >= ya && y <= yb ? ink[(y - ya) * W + x] === 1 : false;
+  }
+  function readPickup(f, geo) {
+    const W = f.w, ch = f.ch || 4, d = f.data, s = geo.s || 1, R = Math.max(1, Math.round(2 * s));
+    if (!(geo.top >= 0 && geo.bot < f.h && geo.bot > geo.top && geo.left > 0 && geo.left < W)) return { present: false };
+    const px = (x, y) => { const k = (y * W + x) * ch; return [d[k], d[k + 1], d[k + 2]]; };
+    // The text's rows, give or take 2: each frame finds them again from its first letters.
+    const y0 = Math.max(0, Math.round(geo.top - 2 * s)), y1 = Math.min(f.h - 1, Math.round(geo.bot + 2 * s));
+    const ink = pickInk(f, y0, y1, R);
+    let top = geo.top, bot = geo.bot;
+    const inCol = x => { let n = 0; for (let y = top; y <= bot; y++) if (ink(x, y)) n++; return n; };
+    // Settled: the first letter starts where it did at setup, give or take its faint edge. Sliding in, it
+    // starts tens of pixels further right.
+    let a = -1;
+    for (let x = Math.max(R, Math.round(geo.left - 3 * s)); x <= geo.left + 6 * s && x < W - R; x++) if (inCol(x) >= 2) { a = x; break; }
+    if (a < 0) return { present: false };
+    // The grade: the first letters' color.
+    const votes = {};
+    for (let y = top; y <= bot; y++) for (let x = a; x < Math.min(W, a + 25 * s); x++) {
+      if (!ink(x, y)) continue;
+      const c = px(x, y);
+      for (const g in PICK_COLOR) if (PICK_COLOR[g](c)) { votes[g] = (votes[g] || 0) + 1; break; }
+    }
+    let g = null;
+    for (const k in votes) if (!g || votes[k] > votes[g]) g = k;
+    if (!g || votes[g] < 12 * s) return { present: false };
+    // The rows the first letters fill, in their color, within the wider window.
+    const rowN = y => { let n = 0; for (let x = a; x < Math.min(W, a + 25 * s); x++) if (ink(x, y) && PICK_LOOSE[g](px(x, y))) n++; return n; };
+    const mid = Math.round((geo.top + geo.bot) / 2);
+    if (rowN(mid) >= 2 || rowN(mid - 1) >= 2 || rowN(mid + 1) >= 2) {
+      top = mid; while (top > y0 && rowN(top - 1) >= 2) top--;
+      bot = mid; while (bot < y1 && rowN(bot + 1) >= 2) bot++;
+      while (top < bot && rowN(top) < 2) top++;
+      while (bot > top && rowN(bot) < 2) bot--;
+    }
+    // The text's own columns run to its end, across the gaps between words.
+    const ownAt = (x, y) => ink(x, y) && PICK_LOOSE[g](px(x, y));
+    const own = x => { for (let y = top; y <= bot; y++) if (ownAt(x, y)) return true; return false; };
+    let e = a, gap = 0;
+    for (let x = a; x < W - R; x++) { if (own(x)) { e = x; gap = 0; } else if (++gap > 4 * s) break; }
+    // The digit: back from the end to the first gap. Blur can join it to the x (green text in a video):
+    // then it's split at the faintest column between them.
+    let dg = e; while (dg > a && own(dg - 1)) dg--;
+    if (e - dg + 1 > 5 * s) {
+      const n = x => { let k = 0; for (let y = top; y <= bot; y++) if (ownAt(x, y)) k++; return k; };
+      let cut = -1, low = Infinity;
+      for (let x = Math.round(dg + 3 * s); x <= e - Math.round(1.5 * s); x++) if (n(x) <= low) { low = n(x); cut = x; }
+      if (cut > 0) dg = cut + 1;
+    }
+    // Before the digit, the x, and before that a space. Scenery that passed the color test rarely has both,
+    // nor the length of a name.
+    let space = false;
+    for (let x = Math.round(dg - 9 * s); x <= dg - 3 * s && !space; x++) if (x > a && !own(x) && !own(x + 1)) space = true;
+    if (!space || e - a + 1 < 25 * s) return { present: false };
+    // A 2 has a foot along the bottom; a 1 is a single stroke. Its lowest rows decide.
+    let base = -1;
+    for (let y = bot; y >= top && base < 0; y--) for (let x = dg; x <= e; x++) if (ownAt(x, y)) { base = y; break; }
+    let foot = 0;
+    for (const y of [base - 1, base]) { let n = 0; for (let x = dg; x <= e; x++) if (ownAt(x, y)) n++; foot = Math.max(foot, n); }
+    const w = e - dg + 1, cut = e >= W - R - 2;
+    return { present: true, settled: Math.abs(a - geo.left) <= 3 * s, grade: g, count: cut || w > 6 * s ? null : foot >= 2.5 * s || w >= 3.5 * s ? 2 : 1, start: a, end: e };
+  }
+  // Finds the pickup popup's text in an area someone drew a box around (a frame cut to that area), at UI
+  // scale s. Returns where its text sits (geo, in the area's pixels) and what it read, or null.
+  function locatePickup(f, s) {
+    s = s || 1;
+    const W = f.w, H = f.h, ch = f.ch || 4, d = f.data, R = Math.max(1, Math.round(2 * s));
+    const ink = pickInk(f, 0, H - 1, R), px = (x, y) => { const k = (y * W + x) * ch; return [d[k], d[k + 1], d[k + 2]]; };
+    const colorAt = (x, y) => { if (!ink(x, y)) return null; const c = px(x, y); for (const g in PICK_COLOR) if (PICK_COLOR[g](c)) return g; return null; };
+    const grid = []; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) grid.push(colorAt(x, y));
+    // The text line: the color, and band of rows as tall as the text, that lights the most columns, less
+    // the columns lit just above and below it. A line of text spreads across its columns with its dark
+    // shadow around it; the icon and scenery carry on above and below. Only bands with room to look above
+    // and below count. The reader checks whatever is found.
+    const hb = Math.max(4, Math.round(7 * s)), m3 = Math.round(3 * s);
+    const anyIn = (x, y0, y1) => { for (let y = Math.max(0, y0); y <= Math.min(H - 1, y1); y++) if (ink(x, y)) return true; return false; };
+    let g = null, band = -1, most = 0;
+    for (let y = m3; y + hb + m3 <= H; y++) {
+      let edge = 0;
+      for (let x = 0; x < W; x++) { if (anyIn(x, y - m3, y - 1)) edge++; if (anyIn(x, y + hb, y + hb + m3 - 1)) edge++; }
+      for (const k of Object.keys(PICK_COLOR)) {
+        let n = 0;
+        for (let x = 0; x < W; x++) for (let yy = y; yy < y + hb; yy++) if (grid[yy * W + x] === k) { n++; break; }
+        if (n - edge / 2 > most) { most = n - edge / 2; band = y; g = k; }
+      }
+    }
+    if (!g || most < 8 * s) return null;
+    const rowN = y => { let n = 0; for (let x = 0; x < W; x++) if (grid[y * W + x] === g) n++; return n; };
+    let peak = 0; for (let y = band; y < band + hb; y++) peak = Math.max(peak, rowN(y));
+    const keep = y => y >= 0 && y < H && rowN(y) >= Math.max(2, peak * 0.2);
+    let top = band, bot = band + hb - 1;
+    while (keep(top - 1) && band - top < 2 * s) top--;
+    while (!keep(top) && top < bot) top++;
+    while (keep(bot + 1) && bot - (band + hb - 1) < 3 * s) bot++;
+    while (!keep(bot) && bot > top) bot--;
+    // Its start: the longest run of lettered columns in those rows, joined across the gaps between words
+    // (4 columns at scale 1). The icon, 5 columns before the text, is told by its height: it reaches well
+    // above and below the text.
+    const lit = x => { for (let y = top; y <= bot; y++) if (grid[y * W + x] === g) return true; return false; };
+    const tall = x => { for (let y = 0; y < H; y++) if ((y < top - 3 * s || y > bot + 3 * s) && ink(x, y)) return true; return false; };
+    let best = null, st = -1, last = -1;
+    const end = () => { if (st >= 0 && (!best || last - st > best[1] - best[0])) best = [st, last]; };
+    for (let x = 0; x < W; x++) {
+      if (!lit(x)) continue;
+      if (st < 0 || x - last - 1 > 4.5 * s) { end(); st = x; }
+      last = x;
+    }
+    end();
+    if (!best) return null;
+    // A first stretch up to the first 3-column gap that's mostly tall is the icon: start after it.
+    let gapAt = -1, run = 0;
+    for (let x = best[0]; x <= Math.min(best[1], best[0] + 36 * s); x++) { if (lit(x)) run = 0; else if (++run >= 3 * s) { gapAt = x; break; } }
+    if (gapAt > 0) {
+      let t = 0, n = 0; for (let x = best[0]; x < gapAt; x++) { n++; if (tall(x)) t++; }
+      if (t >= 0.6 * n) { let x = gapAt; while (x <= best[1] && !lit(x)) x++; best = [x, best[1]]; }
+    }
+    if (best[1] - best[0] < 25 * s) return null;
+    // The reader finds the first letter's edge itself (the strict colors can miss it); that's the start.
+    const first = readPickup(f, { left: best[0], top: top, bot: bot, s: s });
+    if (!first.present) return null;
+    const geo = { left: first.start, top: top, bot: bot, s: s }, r = readPickup(f, geo);
+    // Not one still sliding in: its end would be cut off by the box's right edge.
+    return r.present && r.settled && r.count != null ? { geo: geo, reading: r } : null;
+  }
+
+  const api = { read: read, tracker: tracker, summarize: summarize, crafts: crafts, craftSummary: craftSummary, locate: locate, useIcons: useIcons, iconName: iconName, iconDist: iconDist, ICON_SAME: ICON_SAME, ITEM_BOX: L.item, REF_W: REF_W, REF_H: REF_H,
+    readPickup: readPickup, locatePickup: locatePickup };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.GatherReader = api;
 })(this);
