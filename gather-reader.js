@@ -97,11 +97,12 @@
   // Two item icons closer than this (average difference per color channel, 0-255) are the same item.
   // The same icon reads within about 1 between frames; Fine and Common Orichalcum Ore differ by about 30.
   const ICON_SAME = 14;
-  // Title colors, used when the item icon doesn't settle it. Common is plain white; Fine and Radiant (a pale
-  // gold, not the wiki's deeper one) are measured from popups, Pure is the wiki's grade color. Each also
-  // needs its hue, so greyish edges of white text don't count toward a color.
-  const TITLE = [['Fine', [40, 190, 98], c => c[1] > c[0] + 30 && c[1] > c[2] + 20], ['Pure', [66, 169, 223], c => c[2] > c[0] + 40],
-    ['Radiant', [212, 196, 124], c => c[0] > c[2] + 45 && c[1] > c[2] + 30]];
+  // Title colors, used when the item icon doesn't settle it. Common is plain white; Fine and Radiant are
+  // measured from popups, Pure is the wiki's grade color. Radiant reads as a pale gold on some screens and
+  // an olive gold (about 160/155/90) on others, so it has both. Each also needs its hue, so greyish edges
+  // of white text don't count toward a color.
+  const TITLE = [['Fine', [[40, 190, 98]], c => c[1] > c[0] + 30 && c[1] > c[2] + 20], ['Pure', [[66, 169, 223]], c => c[2] > c[0] + 40],
+    ['Radiant', [[212, 196, 124], [160, 155, 90]], c => c[0] > c[2] + 45 && c[1] > c[2] + 30]];
 
   function reader(f) {
     const ch = f.ch || 4, sx = f.w / REF_W, sy = f.h / REF_H;
@@ -143,16 +144,27 @@
   // The title's grade: each pixel votes for the grade color it's close to (white for Common), and the
   // most votes win. Averaging the bright pixels instead let a see-through panel over bright ground pull
   // a Fine title toward Pure. rgb is the bright pixels' average, to report a color that matched none.
-  const VOTE_NEAR = 55;
+  // Only the letters vote: they have a dark outline, so each has a much darker pixel (by GLYPH) within 2
+  // pixels. Bright ground seen through the panel has none: a white mount standing behind a Radiant
+  // popup turned the blue panel Pure's color and outvoted the title.
+  const VOTE_NEAR = 55, GLYPH = 60;
   function grade(px) {
     const votes = { Common: 0, Fine: 0, Pure: 0, Radiant: 0 };
     let r = 0, g = 0, b = 0, k = 0;
-    for (let y = L.title[1]; y <= L.title[3]; y++) for (let x = L.title[0]; x <= L.title[2]; x++) {
+    // Brightness around the title box, then its darkest within 2 pixels across and then down.
+    const T = L.title, x0 = T[0] - 2, y0 = T[1] - 2, w = T[2] - T[0] + 5, h = T[3] - T[1] + 5;
+    const lum = new Uint8Array(w * h), across = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const c = px(x0 + x, y0 + y); lum[y * w + x] = Math.max(c[0], c[1], c[2]); }
+    for (let y = 0; y < h; y++) for (let x = 2; x < w - 2; x++) { let m = 255; for (let d = -2; d <= 2; d++) m = Math.min(m, lum[y * w + x + d]); across[y * w + x] = m; }
+    for (let y = T[1]; y <= T[3]; y++) for (let x = T[0]; x <= T[2]; x++) {
       const c = px(x, y), hi = Math.max(c[0], c[1], c[2]), lo = Math.min(c[0], c[1], c[2]);
       if (hi > 140) { r += c[0]; g += c[1]; b += c[2]; k++; }
+      let m = 255;
+      for (let d = -2; d <= 2; d++) m = Math.min(m, across[(y - y0 + d) * w + x - x0]);
+      if (hi - m < GLYPH) continue;
       if (lo > 165 && hi - lo < 40) { votes.Common++; continue; }
       let best = null, bd = VOTE_NEAR;
-      for (const [name, ref, hue] of TITLE) { const d = Math.hypot(c[0] - ref[0], c[1] - ref[1], c[2] - ref[2]); if (d < bd && hue(c)) { bd = d; best = name; } }
+      for (const [name, refs, hue] of TITLE) for (const ref of refs) { const d = Math.hypot(c[0] - ref[0], c[1] - ref[1], c[2] - ref[2]); if (d < bd && hue(c)) { bd = d; best = name; } }
       if (best) votes[best]++;
     }
     let name = null;
