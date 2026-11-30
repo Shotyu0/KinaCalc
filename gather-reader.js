@@ -343,9 +343,9 @@
       if (toast && (force || now - toast.last > PICK_GAP)) endToast();
       while (out.length) {
         const e = out[0];
-        if (!force && e._wait != null && !e._pick && now < e._wait) break;
+        if (!force && e._wait != null && !(e._pick && e._pick.sure) && now < e._wait) break;
         // Its popup may still be showing as the wait ends: take what's been read of it.
-        if (e._wait != null && !e._pick && toast) endToast();
+        if (e._wait != null && !(e._pick && e._pick.sure) && toast) endToast();
         out.shift();
         if (e._wait != null) settlePick(e);
         delete e._wait; delete e._pick;
@@ -353,18 +353,19 @@
       }
     }
     // One pickup popup, from its first frame to its last: what most of its settled frames said, given to the
-    // latest success before it that has none yet. It shows within 2 seconds of its success, before the next
-    // one can finish, so a missed popup doesn't pass its place to the next.
+    // latest success before it that has none yet, or only a weaker one (fewer frames: scenery that passed for
+    // the popup once, before it came). It shows within 2 seconds of its success, before the next one can
+    // finish, so a missed popup doesn't pass its place to the next. It's sure with two frames agreeing.
     function endToast() {
       const tt = toast; toast = null;
       if (!tt || !tt.reads.length) return;
       const n = new Map(); let best = null;
       for (const r of tt.reads) { const k = r.g + ' ' + r.c; n.set(k, (n.get(k) || 0) + 1); if (!best || n.get(k) > n.get(best)) best = k; }
       const sp = best.indexOf(' '), v = { grade: best.slice(0, sp), qty: +best.slice(sp + 1), n: n.get(best), of: tt.reads.length };
-      v.sure = v.of === 1 || (v.n >= 2 && v.n >= 0.6 * v.of);
+      v.sure = v.n >= 2 && v.n >= 0.6 * v.of;
       let e = null;
       for (const x of out.concat(cur && cur.result === 'success' ? [cur] : [])) {
-        if (x.result === 'success' && !x._pick && x.resultAt <= tt.start + 0.8 && tt.start - x.resultAt <= PICK_AFTER) e = x;
+        if (x.result === 'success' && (!x._pick || x._pick.n < v.n) && x.resultAt <= tt.start + 0.8 && tt.start - x.resultAt <= PICK_AFTER) e = x;
       }
       if (e) e._pick = v;
     }
@@ -411,7 +412,7 @@
       release(false);
     }
     // Worth reading the pickup popup: a success is showing, waiting for its popup, or one is being read.
-    function wantsPickup() { return pickOn && (!!toast || !!(cur && cur.result === 'success') || out.some(e => e._wait != null && !e._pick)); }
+    function wantsPickup() { return pickOn && (!!toast || !!(cur && cur.result === 'success') || out.some(e => e._wait != null && !(e._pick && e._pick.sure))); }
     function setPickup(on) { pickOn = !!on && opts.mode !== 'craft'; if (!pickOn) { for (const e of out) delete e._wait; release(true); } }
     function lastSuccessAt() { return cur && cur.result === 'success' ? cur.resultAt : lastSuccess; }
     // The popup counts as gone after lost seconds unseen, and at least two frames in a row unless it's been
@@ -637,14 +638,15 @@
   const PICK_COLOR = {
     Common: c => Math.min(c[0], c[1], c[2]) > 120 && Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]) < 45,
     Fine: c => c[1] > 110 && c[1] > c[0] + 45 && c[1] > c[2] + 35,
-    Pure: c => c[2] > 140 && c[2] > c[0] + 60,
+    // Sky blue, with plenty of green: purple flowers have the blue but not the green.
+    Pure: c => c[2] > 140 && c[2] > c[0] + 60 && c[1] > 100,
     Radiant: c => c[0] > 130 && c[0] > c[2] + 45 && c[1] > c[2] + 30
   };
   // Looser, for telling the text's own columns from scenery: thin strokes come out dimmer.
   const PICK_LOOSE = {
     Common: c => Math.min(c[0], c[1], c[2]) > 90 && Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]) < 50,
     Fine: c => c[1] > 90 && c[1] > c[0] + 30 && c[1] > c[2] + 20,
-    Pure: c => c[2] > 110 && c[2] > c[0] + 40,
+    Pure: c => c[2] > 110 && c[2] > c[0] + 40 && c[1] > 80,
     Radiant: c => c[0] > 110 && c[0] > c[2] + 35 && c[1] > c[2] + 20
   };
   // Letters: pixels brighter by 45 than the darkest within R (the text has a dark outline), in rows
@@ -666,9 +668,10 @@
     const W = f.w, ch = f.ch || 4, d = f.data, s = geo.s || 1, R = Math.max(1, Math.round(2 * s));
     if (!(geo.top >= 0 && geo.bot < f.h && geo.bot > geo.top && geo.left > 0 && geo.left < W)) return { present: false };
     const px = (x, y) => { const k = (y * W + x) * ch; return [d[k], d[k + 1], d[k + 2]]; };
-    // The text's rows, give or take 2: each frame finds them again from its first letters.
+    // The text's rows, give or take 2: each frame finds them again from its first letters. Letters are
+    // found 2 rows further out, to see what's around the text.
     const y0 = Math.max(0, Math.round(geo.top - 2 * s)), y1 = Math.min(f.h - 1, Math.round(geo.bot + 2 * s));
-    const ink = pickInk(f, y0, y1, R);
+    const ink = pickInk(f, Math.max(0, Math.round(geo.top - 4 * s)), Math.min(f.h - 1, Math.round(geo.bot + 4 * s)), R);
     let top = geo.top, bot = geo.bot;
     const inCol = x => { let n = 0; for (let y = top; y <= bot; y++) if (ink(x, y)) n++; return n; };
     // Settled: the first letter starts where it did at setup, give or take its faint edge. Sliding in, it
@@ -714,6 +717,17 @@
     let space = false;
     for (let x = Math.round(dg - 9 * s); x <= dg - 3 * s && !space; x++) if (x > a && !own(x) && !own(x + 1)) space = true;
     if (!space || e - a + 1 < 25 * s) return { present: false };
+    // A real popup sits on its own dark bar, so the rows just above and below its text are clear. Scenery
+    // that passed for letters (purple flowers, sand) carries on there just the same: popups measured
+    // 0.18 at most, scenery 0.27 and up.
+    let inN = 0, inT = 0, outN = 0, outT = 0;
+    const m2 = Math.max(1, Math.round(2 * s));
+    for (let x = a; x <= e; x++) {
+      for (let y = top; y <= bot; y++) { inT++; if (ink(x, y)) inN++; }
+      for (let k = 1; k <= m2; k++) for (const y of [top - k, bot + k]) if (y >= 0 && y < f.h) { outT++; if (ink(x, y)) outN++; }
+    }
+    const inD = inN / Math.max(1, inT), outD = outN / Math.max(1, outT);
+    if (outD > 0.25 || outD > 0.5 * inD) return { present: false };
     // A 2 has a foot along the bottom; a 1 is a single stroke. Its lowest rows decide.
     let base = -1;
     for (let y = bot; y >= top && base < 0; y--) for (let x = dg; x <= e; x++) if (ownAt(x, y)) { base = y; break; }
