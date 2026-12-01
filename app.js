@@ -70,7 +70,7 @@
 
   let CAT = { recipes: [] }; // loaded from data/catalog.json at startup
   let GATHERABLE = null; // names of materials gathered from nodes, from data/gather-icons.json
-  const BUILD = '2026-11-30d'; // shown in the footer, to tell which version a browser is running
+  const BUILD = '2026-12-01a'; // shown in the footer, to tell which version a browser is running
 
   /* ---------- formatting ---------- */
   const NF0 = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
@@ -148,7 +148,7 @@
     }
     return s;
   }
-  const UI_KEYS = { tab: 's', goal: 's', metric: 's', per: 's', prof: 's', crafts: 's', wanted: 's', planGather: 'b', priceSort: 's', priceFilter: 's', rankAll: 'b', canCraft: 'b', recProf: 's', recSrc: 's', budget: 's', affordOnly: 'b', rankSitting: 'b', gatherShow: 's', gatherOdds: 's', gatherNoBreaks: 'b', ckChar: 's', alertSeen: 's' };
+  const UI_KEYS = { tab: 's', goal: 's', metric: 's', per: 's', prof: 's', crafts: 's', wanted: 's', planGather: 'b', priceSort: 's', priceFilter: 's', rankAll: 'b', canCraft: 'b', recProf: 's', recSrc: 's', budget: 's', affordOnly: 'b', itemCap: 's', rankPricey: 'b', rankSitting: 'b', gatherShow: 's', gatherOdds: 's', gatherNoBreaks: 'b', ckChar: 's', alertSeen: 's' };
   function readUI() {
     try {
       const x = JSON.parse(localStorage.getItem(LS_UI) || '{}') || {};
@@ -468,7 +468,7 @@
     tab: 'rank', goal: 'normal', metric: 'buy', per: 'kina', prof: 'all', open: null, crafts: '1', wanted: '1', planGather: true,
     priceQuery: '', priceSort: 'name', priceFilter: 'all', priceShow: 100, priceOpen: null,
     rankQ: '', rankAll: false, canCraft: false, rankShow: PAGE,
-    recQ: '', recProf: 'all', recSrc: 'all', recShow: PAGE, budget: '', affordOnly: false, rankSitting: false,
+    recQ: '', recProf: 'all', recSrc: 'all', recShow: PAGE, budget: '', affordOnly: false, itemCap: '', rankPricey: false, rankSitting: false,
     gatherShow: '', gatherQ: '', gOpen: null, runDraft: null, gatherOdds: 'exp', gatherNoBreaks: false
   }, readUI());
   UI.editor = null; UI.editorErr = []; UI.editorFrom = 'recipes';
@@ -1232,6 +1232,16 @@
   }
   function rcOf(x) { return x && x.kind === 'combo' ? x.rc : x; }
   function myBudget() { const b = num(UI.budget); return b > 0 ? b : 0; }
+  // The most you'll spend to make one of something, against its cost per item made: that counts the
+  // materials of the attempts that fail before one succeeds, so it's what one really costs on average.
+  function myItemCap() { const c = num(UI.itemCap); return c > 0 ? c : 0; }
+  function overCap(rc, cap) { cap = cap == null ? myItemCap() : cap; return cap > 0 && !!rc && isFinite(rc.unitCost) && rc.unitCost > cap; }
+  // The limits a lead or plan keeps to, for its help text: 'that your levels allow, that your 10M
+  // budget covers and that cost 1M or less to make'.
+  function limitsTxt(levelsSet, B, cap) {
+    const l = [levelsSet ? 'that your levels allow' : null, B ? 'that your ' + compact(B) + ' budget covers' : null, cap ? 'that cost ' + compact(cap) + ' or less to make' : null].filter(Boolean);
+    return l.length > 1 ? l.slice(0, -1).join(', ') + ' and ' + l[l.length - 1] : l[0] || '';
+  }
   function metricVal(row) {
     const x = row[UI.metric];
     if (UI.per === 'roi') return x.roi;
@@ -1310,6 +1320,7 @@
     if (b.sr.src === 'low') f.push(['loss', 'Needs ' + lvTxt(r.level)]);
     const bd = budgetOf(rcOf(row[UI.metric]), myBudget());
     if (bd && !bd.free && !bd.n) f.push(['loss', 'Over budget']);
+    if (overCap(row[UI.metric])) f.push(['loss', 'Over ' + compact(myItemCap()) + ' per item']);
     const cs = comboShare(row[UI.metric]);
     if (cs && cs.driven) f.push(['ex', 'Splendent-driven']);
     const pd = priceDoubts(row);
@@ -1371,6 +1382,9 @@
       (!UI.affordOnly || !B || affordable(x)));
     const sitting = counts ? rows.filter(sits).length : 0;
     if (counts && !UI.rankSitting) rows = rows.filter(x => !sits(x));
+    // Crafts that cost more per item than you'll spend, left out unless asked for.
+    const cap = myItemCap(), pricey = cap ? rows.filter(x => overCap(x[UI.metric], cap)).length : 0;
+    if (cap && !UI.rankPricey) rows = rows.filter(x => !overCap(x[UI.metric], cap));
     const rankable = rows.filter(x => sortKey(x) > -Infinity && !priceDoubts(x).overCost);
     const hidden = rows.length - rankable.length;
     if (!UI.rankAll) rows = rankable;
@@ -1395,11 +1409,14 @@
       : esc(METRIC[UI.metric].hint) + ' All figures are expected values per craft attempt, after ' + feesTxt() + '. Click a row for the breakdown. ' +
         '<strong>Splendent-driven</strong> means most of the profit comes from the occasional Splendent proc, so check that its price is current. ' +
         'A price that jumps ' + DOUBT_JUMP + '× away from its usual price is ignored, and a crafted item listed ' + DOUBT_COST + '× above its cost to make is held back as <strong>Check price</strong>. Prices over a day old are marked in Sells for.') +
-      (UI.per === 'budget' ? ' <strong>With my budget</strong> shows the profit you’d expect from spending your whole budget on that craft, one craft after another without reinvesting, and your chance to finish ahead.' : '') + '</p>';
+      (UI.per === 'budget' ? ' <strong>With my budget</strong> shows the profit you’d expect from spending your whole budget on that craft, one craft after another without reinvesting, and your chance to finish ahead.' : '') +
+      ' <strong>Most per item</strong> leaves out crafts whose cost per item made is over it. That cost counts the materials of the tries that fail before one succeeds, so a craft that succeeds 1 time in 4 costs about four sets of materials.' + '</p>';
     h += '<div class="filters"><div class="field"><label for="rq">Find a recipe</label><input id="rq" class="in" type="search" value="' + esc(UI.rankQ) + '" data-inp="rq" placeholder="e.g. Orb, Tea, Longsword" autocomplete="off"></div>' +
       '<div class="field budget"><label for="budget">My budget (Kina)</label><input id="budget" class="in num" inputmode="decimal" value="' + esc(UI.budget) + '" data-chg="budget" placeholder="e.g. 10m" autocomplete="off"></div>' +
+      '<div class="field budget"><label for="itemcap">Most per item (Kina)</label><input id="itemcap" class="in num" inputmode="decimal" value="' + esc(UI.itemCap) + '" data-chg="itemcap" placeholder="e.g. 1m" autocomplete="off" title="The most you’d spend to make one, counting the materials of the tries that fail before it succeeds"></div>' +
       '<label class="check"><input type="checkbox" id="rk-craft" data-chg="rk-craft"' + (UI.canCraft ? ' checked' : '') + '> Only what my levels can craft</label>' +
       '<label class="check"><input type="checkbox" id="rk-afford" data-chg="rk-afford"' + (UI.affordOnly ? ' checked' : '') + (B ? '' : ' disabled') + '> Only what my budget covers</label>' +
+      (cap ? '<label class="check"><input type="checkbox" id="rk-pricey" data-chg="rk-pricey"' + (UI.rankPricey ? ' checked' : '') + '> Include what costs more per item' + (pricey ? ' <span class="muted">(' + NF0.format(pricey) + ')</span>' : '') + '</label>' : '') +
       (counts ? '<label class="check" title="Crafts whose result has had the same lowest price for ' + SITTING_DAYS + ' days or more while its listings aren’t going down, on every market where it’s listed"><input type="checkbox" id="rk-sitting" data-chg="rk-sitting"' + (UI.rankSitting ? ' checked' : '') + '> Include what isn’t selling' + (sitting ? ' <span class="muted">(' + NF0.format(sitting) + ')</span>' : '') + '</label>' : '') +
       '<label class="check"><input type="checkbox" id="rk-all" data-chg="rk-all"' + (UI.rankAll ? ' checked' : '') + '> Include recipes with missing or doubtful prices' + (hidden ? ' <span class="muted">(' + NF0.format(hidden) + ')</span>' : '') + '</label></div>';
     if (profs.length > 1) {
@@ -1489,7 +1506,8 @@
     const positive = rc.profit > 0;
     return '<section class="lead"><div class="lead-main"><span class="eyebrow">' + (positive ? 'Most profitable right now' : 'Nothing turns a profit right now') + ' · ' + METRIC[UI.metric].short + '</span>' +
       '<h2 class="lead-name">' + nameHTML(best.r.output) + '</h2>' +
-      '<div class="lead-figs"><span class="big ' + tone(rc.profit) + '">' + sk(rc.profit) + '</span><span>' + (best.kind === 'combo' ? 'Kina per Splendent' : 'Kina per attempt') + '</span><span class="sep">|</span><span>ROI ' + roiTxt(rc.roi) + '</span><span class="sep">|</span><span>' + pct(rc.pS) + (best.kind === 'combo' ? ' chance per craft' : ' success') + '</span>' + sellOnFig(best.r.output) + '</div>' +
+      '<div class="lead-figs"><span class="big ' + tone(rc.profit) + '">' + sk(rc.profit) + '</span><span>' + (best.kind === 'combo' ? 'Kina per Splendent' : 'Kina per attempt') + '</span><span class="sep">|</span><span>ROI ' + roiTxt(rc.roi) + '</span><span class="sep">|</span><span>' + pct(rc.pS) + (best.kind === 'combo' ? ' chance per craft' : ' success') + '</span>' +
+        (isFinite(rc.unitCost) && rc.unitCost > 0 ? '<span class="sep">|</span><span>' + compact(rc.unitCost) + ' to make one</span>' : '') + sellOnFig(best.r.output) + '</div>' +
       tagList(rowFlags(best)) + needHTML + '</div>' + stats + '</section>';
   }
 
@@ -2401,7 +2419,7 @@
   // sessions, sold as is or partly crafted. Crafts value their other materials as in "Gain vs selling
   // raw": bought, or gathered and counted at what they'd sell for.
   function gatherCalc(C) {
-    const tC = myCraftMin(), B = myBudget();
+    const tC = myCraftMin(), B = myBudget(), cap = myItemCap();
     const levelsSet = Object.keys(myLevels()).length > 0;
     const made = new Set(C.prod.keys());
     for (const r of allRecipes()) if (r.comboItem) made.add(r.comboItem);
@@ -2423,6 +2441,7 @@
         const rc = row.opp;
         if (!isFinite(rc.profit) || (levelsSet && !canCraft(row.r)) || priceDoubts(row).overCost) continue;
         if (B && !(outcomesOf(row.gather).stake <= B)) continue;
+        if (overCap(row.gather, cap)) continue;
         const used = m.qty * rc.consume;
         // The craft's gain over selling the material it uses.
         if (used > 0) crafts.push({ row: row, qty: m.qty, used: used, gain: rc.profit + used * (m.cost - (net || 0)) });
@@ -2501,13 +2520,15 @@
     }
     return { kina: kina, hours: hours, hour: kina / hours, steps: steps };
   }
-  // The craft with the best expected profit when every material is bought, within your budget if you set one.
+  // The craft with the best expected profit when every material is bought, within your budget and your
+  // most per item if you set them.
   function bestBuyCraft(C) {
-    const levelsSet = Object.keys(myLevels()).length > 0, B = myBudget();
+    const levelsSet = Object.keys(myLevels()).length > 0, B = myBudget(), cap = myItemCap();
     let best = null;
     for (const row of C.rows) {
       if (!isFinite(row.buy.profit) || (levelsSet && !canCraft(row.r)) || priceDoubts(row).overCost) continue;
       if (B && !(outcomesOf(row.buy).stake <= B)) continue;
+      if (overCap(row.buy, cap)) continue;
       if (!best || row.buy.profit > best.buy.profit) best = row;
     }
     return best;
@@ -2530,7 +2551,7 @@
     const opts = [];
     if (sell) opts.push({ v: sell.sellHour, route: 'Gather and sell', id: sell.key, how: 'gather ' + esc(sell.name) + ' and sell everything' });
     if (crafted) opts.push({ v: craft.craftHour, route: 'Gather and craft', id: craft.key, how: 'gather ' + esc(craft.name) + ' and craft ' + esc(itemName(craft.plan.steps[0].c.row.r.output)) + (craft.plan.steps.length > 1 ? ' and more' : '') });
-    if (isFinite(buyHour)) opts.push({ v: buyHour, route: 'Buy and craft', id: buy.r.output, how: sk(buy.buy.profit) + ' a craft at ' + qfmt(tC) + ' min each, with ' + compact(outcomesOf(buy.buy).stake) + ' Kina of materials on the line' });
+    if (isFinite(buyHour)) opts.push({ v: buyHour, route: 'Buy and craft', id: buy.r.output, how: sk(buy.buy.profit) + ' a craft at ' + qfmt(tC) + ' min each, with ' + compact(outcomesOf(buy.buy).stake) + ' Kina of materials on the line and ' + compact(buy.buy.unitCost) + ' to make one' });
     opts.sort((a, b) => b.v - a.v);
     const w = opts[0];
     if (!w || (!sell && !crafted)) {
@@ -2560,11 +2581,11 @@
     const bestNet = f => Math.max.apply(null, f.grades.map(g => g.net || 0));
     const rows = (show === 'mine' ? mine : nodes).filter(f => !q || f.grades.some(g => loose(g.it.name).indexOf(q) >= 0))
       .sort((a, b) => (top(b) - top(a)) || (bestNet(b) - bestNet(a)) || a.name.localeCompare(b.name));
-    const B = myBudget(), levelsSet = Object.keys(myLevels()).length > 0;
+    const B = myBudget(), cap = myItemCap(), levelsSet = Object.keys(myLevels()).length > 0;
     let h = (UI.live.mode !== 'craft' ? liveHTML() : '') + gatherLead(C, nodes, tC);
     h += '<p class="help">Gathering depends on things this page can’t know: how fast nodes respawn, other players taking them, failed extractions, double harvests and tier-ups. So it uses what you actually get. Open a node, then either track it live from a screen share, or gather for a while and log how long it took and how many of each grade you got. Every session adds to the averages. <strong>Expected</strong> uses this node’s extractions per hour, how often its extractions open at each grade (pooled from everyone in the price book, since that roll is the same for everyone), and your own success, tier-up and double rates from every tracked session of the same kind (ore, gems, Odyle, logs), so one lucky or unlucky Pure or Radiant doesn’t swing the hour; <strong>As gathered</strong> uses exactly what you got. <strong>Leave out breaks</strong> drops tracked gaps of over ' + BREAK_S / 60 + ' minutes without an extraction. ' +
       'Figures are Kina per hour of your time, after ' + feesTxt() + '. <strong>Craft the best</strong> crafts the grades worth more crafted and adds your minutes per craft to the hour. Each craft’s other materials are bought, or counted at their sell price if you gather them too. It assumes the market buys everything at today’s price.' +
-      (levelsSet ? ' Only crafts your levels allow are counted' + (B ? ', and only ones your ' + compact(B) + ' budget covers.' : '.') : B ? ' Only crafts your ' + compact(B) + ' budget covers are counted.' : ' Set a budget on Rankings to count only crafts you can afford.') +
+      (levelsSet || B || cap ? ' Only crafts ' + limitsTxt(levelsSet, B, cap) + ' are counted.' : ' Set a budget or a most per item on Rankings to count only crafts you can afford.') +
       (S.uid ? ' Your sessions and minutes per craft are yours alone.' : '') + '</p>';
     h += '<div class="filters"><div class="field"><label for="gq">Find a material</label><input id="gq" class="in" type="search" value="' + esc(UI.gatherQ) + '" data-inp="gq" placeholder="e.g. Odyle, Ore, Sapphire" autocomplete="off"></div>' +
       '<div class="field narrow"><label for="g-craft">My minutes per craft</label><input id="g-craft" class="in num" inputmode="decimal" value="' + (tC ? esc(NF2.format(tC)) : '') + '" data-chg="g-craft" placeholder="e.g. 2" autocomplete="off">' + trackedCraftHint(tC) + '</div>' +
@@ -4236,6 +4257,13 @@
     'rk-craft': t => { UI.canCraft = t.checked; UI.rankShow = PAGE; saveUI(); later(); },
     'rk-afford': t => { UI.affordOnly = t.checked; UI.rankShow = PAGE; saveUI(); later(); },
     'rk-sitting': t => { UI.rankSitting = t.checked; UI.rankShow = PAGE; saveUI(); later(); },
+    'rk-pricey': t => { UI.rankPricey = t.checked; UI.rankShow = PAGE; saveUI(); later(); },
+    itemcap: t => {
+      const raw = t.value.trim(), v = num(raw);
+      if (raw && !(v > 0)) toast('Enter an amount like 1m, 500k or 1,000,000.');
+      UI.itemCap = raw && v > 0 ? raw : '';
+      UI.rankShow = PAGE; saveUI(); later();
+    },
     budget: t => {
       const raw = t.value.trim(), v = num(raw);
       if (raw && !(v > 0)) toast('Enter a budget like 10m, 500k or 10,000,000.');
