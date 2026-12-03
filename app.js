@@ -70,7 +70,7 @@
 
   let CAT = { recipes: [] }; // loaded from data/catalog.json at startup
   let GATHERABLE = null; // names of materials gathered from nodes, from data/gather-icons.json
-  const BUILD = '2026-12-03a'; // shown in the footer, to tell which version a browser is running
+  const BUILD = '2026-12-03b'; // shown in the footer, to tell which version a browser is running
 
   /* ---------- formatting ---------- */
   const NF0 = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
@@ -681,11 +681,29 @@
       '<dd class="why">' + (worldSeenAt(it) ? (worldSeenAt(it) > num(it.worldAt) || worldFed() && it.marketKey ? 'Checked ' : 'Entered ') + esc(ago(worldSeenAt(it))) + '. ' : '') + 'Its sales fee is ' + k(S.settings.worldTax) + '%, so selling there only pays when it lists for clearly more.</dd>' +
       sellDT(it, true);
   }
+  // How an item's listings moved over the last day on one market, from the relay's readings (taken
+  // whenever its count changed): the most it had, how many checks it went down at, by how much in all
+  // and at most at once, and since when the readings go back. Null without readings.
+  function dayTrend(list, now) {
+    if (!list || !list.length) return null;
+    const from = now - DAY;
+    let i = 0;
+    while (i + 1 < list.length && list[i + 1].t <= from) i++;
+    const day = list.slice(i);
+    let peak = day[0].n, drops = 0, gone = 0, big = 0;
+    for (let k = 1; k < day.length; k++) {
+      const d = day[k - 1].n - day[k].n;
+      peak = Math.max(peak, day[k].n);
+      if (d > 0) { drops++; gone += d; big = Math.max(big, d); }
+    }
+    return { peak: peak, drops: drops, gone: gone, big: big, from: list[0].t };
+  }
   // How an item is selling on one market, from the relay's listing counts. A listing that disappears was
-  // bought, taken down or expired: there's no telling which. Selling: its listings fell by a quarter or
-  // more in a day. Sitting: its lowest price has held for 3 days and its listings aren't going down, so
-  // nobody is buying at that price, even if new listings keep matching it. Null when the counts are
-  // missing or older than 3 hours.
+  // bought, taken down or ran out, and there's no telling which from one count. Buyers come a few at a
+  // time, though, while a seller's batch tends to go all at once. Selling: over the last day its listings
+  // went down at 2 or more separate checks, and ended a quarter or more below the day's most. Sitting: its
+  // lowest price has held for 3 days and its listings aren't going down, so nobody is buying at that
+  // price, even if new listings keep matching it. Null when the counts are missing or older than 3 hours.
   const SITTING_DAYS = 3;
   function sellInfo(it, world) {
     const m = S.market, read = m && (world ? m.wAt : m.nAt);
@@ -693,25 +711,34 @@
     const n = num(world ? it.wListings : it.listings);
     if (n == null) return null;
     const n24 = world ? null : num(it.listings24h);
+    const day = S.counts ? dayTrend((world ? S.counts.w : S.counts.s).get(it.id), Date.now()) : null;
     // Since when the lowest price has held: when it last changed in our history, or QuestLog's time when
     // that's earlier (it moves whenever the price or the count changes, so the price has held at least
     // that long, from before the relay began recording it).
     const changed = num(world ? it.worldAt : it.updatedAt), still = num(world ? it.wSameSince : it.sameSince);
     const since = changed && still ? Math.min(changed, still) : changed || still || null;
     const held = n > 0 && since ? Date.now() - since : 0;
-    const state = n24 >= 3 && n24 - n >= 2 && (n24 - n) / n24 >= 0.25 ? 'selling'
-      : held >= SITTING_DAYS * DAY && !(n24 != null && n < n24) ? 'sitting' : '';
-    return { n: n, n24: n24, since: since, held: held, state: state, price: num(world ? it.world : it.price) };
+    const selling = !!day && day.drops >= 2 && day.peak >= 3 && day.peak - n >= 2 && (day.peak - n) / day.peak >= 0.25;
+    const fell = day ? day.gone > 0 : n24 != null && n < n24;
+    const state = selling ? 'selling' : held >= SITTING_DAYS * DAY && !fell ? 'sitting' : '';
+    return { n: n, n24: n24, since: since, held: held, state: state, price: num(world ? it.world : it.price), day: day };
   }
   function sellTxt(s) {
     if (!s) return '';
     if (!s.n) return 'None listed';
-    return plural(s.n, 'listing') + (s.n24 != null ? ' (' + NF0.format(s.n24) + ' a day ago)' : '');
+    return plural(s.n, 'listing') + (s.n24 != null ? ' (' + NF0.format(s.n24) + ' a day ago)' : s.day && s.day.peak > s.n ? ' (' + NF0.format(s.day.peak) + ' at most in the last day)' : '');
   }
   function sellWhy(s, name) {
-    if (!s || !s.state) return '';
-    return s.state === 'selling' ? 'Listings fell from ' + NF0.format(s.n24) + ' to ' + NF0.format(s.n) + ' in a day, so ' + name + ' is being bought (some may have been taken down).'
-      : 'Its lowest price has stayed at ' + k(s.price) + ' for ' + plural(Math.floor(s.held / DAY), 'day') + ' and its listings aren’t going down, so nobody is buying at that price. ' + name + ' may sit until its listing runs out.';
+    if (!s) return '';
+    const d = s.day;
+    if (s.state === 'selling') {
+      return 'Its listings went from ' + NF0.format(d.peak) + ' to ' + NF0.format(s.n) + ' over the last ' + (Date.now() - d.from < DAY - 36e5 ? plural(Math.max(1, Math.floor((Date.now() - d.from) / 36e5)), 'hour') : 'day') +
+        ', going down at ' + NF0.format(d.drops) + ' separate hourly checks, so ' + name + ' is likely being bought. A listing also goes when it’s taken down or runs out, but those tend to go all at once.';
+    }
+    if (s.state === 'sitting') return 'Its lowest price has stayed at ' + k(s.price) + ' for ' + plural(Math.floor(s.held / DAY), 'day') + ' and its listings aren’t going down, so nobody is buying at that price. ' + name + ' may sit until its listing runs out.';
+    // Listings that went all at once: more likely one seller's batch than buyers.
+    if (d && d.drops === 1 && d.big >= 2 && d.big >= 0.25 * d.peak) return 'Its listings fell by ' + NF0.format(d.big) + ' at one check in the last day, and not otherwise. That looks more like one seller taking theirs down, or letting them run out, than buying.';
+    return '';
   }
   // A tag for an item that's selling or sitting, or null.
   function sellTag(it, world) {
@@ -864,6 +891,7 @@
     return { world: world, net: world ? there : here, here: here, there: there, p: p, w: w, capped: capped, moved: moved,
       held: aSits ? a.held : 0, sitting: moved ? false : aSits, both: aSits && bSits };
   }
+  function up1(t) { return t.charAt(0).toUpperCase() + t.slice(1); }
   // A market's name in a sentence: the World Market, or your server's.
   function mktName(world) { return world ? 'the World Market' : (S.market && S.market.server) || 'your server'; }
   function mktLabel(world) { return world ? 'World Market' : (S.market && S.market.server) || 'Your server'; }
@@ -1932,8 +1960,16 @@
     if (UI.priceSort === 'stale') items.sort((a, b) => ((seenAt(a) || 0) - (seenAt(b) || 0)) || byName(a, b));
     else if (UI.priceSort === 'used') items.sort((a, b) => ((used.get(b.id) || 0) - (used.get(a.id) || 0)) || byName(a, b));
     else if (UI.priceSort === 'selling') {
-      // The share of a day's listings that went, for items that had at least 3; the rest after, A–Z.
-      const gone = new Map(items.map(it => { const s = sellInfo(it); return [it.id, s && s.n24 >= 3 ? (s.n24 - s.n) / s.n24 : -Infinity]; }));
+      // By how sure it is that buyers are taking them, for items that had at least 3 listings in the last
+      // day: Selling first, then ones that went down at several checks, then ones that lost a single
+      // listing, each by the share of the day's most that went. Several gone at one check is more likely a
+      // seller's batch, so that counts for nothing. The rest after, A–Z.
+      const gone = new Map(items.map(it => {
+        const s = sellInfo(it), d = s && s.day;
+        if (!d || d.peak < 3) return [it.id, -Infinity];
+        const share = Math.max(0, d.peak - s.n) / d.peak;
+        return [it.id, s.state === 'selling' ? 2 + share : d.drops >= 2 ? 1 + share : d.drops === 1 && d.big === 1 ? share : 0];
+      }));
       items.sort((a, b) => (gone.get(b.id) - gone.get(a.id)) || byName(a, b));
     }
     else items.sort(byName);
@@ -2003,7 +2039,9 @@
     const so = sellOn(it);
     const flag = '<label class="check"><input type="checkbox" id="pu-' + esc(it.id) + '" data-chg="item" data-id="' + esc(it.id) + '" data-f="unavailable"' + (it.unavailable ? ' checked' : '') + '> ' +
       esc(it.name) + ' isn’t in the Global client yet. Leave out every recipe that uses it.</label>' +
-      (so ? '<p class="sell-note' + (so.sitting ? ' warn-text' : '') + '"><strong>Sell on ' + esc(so.label) + '.</strong> ' + esc(so.why) + '</p>' : '');
+      (so ? '<p class="sell-note' + (so.sitting ? ' warn-text' : '') + '"><strong>Sell on ' + esc(so.label) + '.</strong> ' + esc(so.why) + '</p>' : '') +
+      // How its listings moved on each market, when that says something.
+      [false, true].map(w => { const si = sellInfo(it, w), t = sellWhy(si, it.name); return t ? '<p class="sell-note' + (si.state === 'sitting' ? ' warn-text' : '') + '"><strong>' + esc(up1(mktName(w))) + ':</strong> ' + esc(t) + '</p>' : ''; }).join('');
     if (!hist.length) return '<div class="ppanel">' + flag + alertForm(it) + '<p class="help">No market prices recorded for ' + esc(it.name) + ' yet. Enter one above or paste a price list on the Import tab, and each new price is added here.</p>' + worldHistHTML(it) + '</div>';
     let lo = Infinity, hi = -Infinity, sum = 0;
     for (const x of hist) { lo = Math.min(lo, x.p); hi = Math.max(hi, x.p); sum += x.p; }
@@ -2157,6 +2195,23 @@
     const d = await res.json().catch(() => null);
     if (!res.ok) throw new Error(d && d.error || 'the relay answered ' + res.status + '.');
     return d;
+  }
+  // Each item's listing counts over the last day, from the relay: for the server (s) and the World Market
+  // (w), item id to readings [{ t, n }], oldest first. They come as [minute, count, minute, count, ...].
+  function readCounts(x) {
+    if (!x) return null;
+    const one = o => {
+      const m = new Map();
+      if (!o || typeof o !== 'object') return m;
+      for (const [id, a] of Object.entries(o)) {
+        if (!Array.isArray(a)) continue;
+        const list = [];
+        for (let i = 0; i + 1 < a.length; i += 2) { const t = num(a[i]), n = num(a[i + 1]); if (t > 0 && n != null && n >= 0) list.push({ t: t * 60e3, n: n }); }
+        if (list.length) m.set(id, list.sort((p, q) => p.t - q.t));
+      }
+      return m;
+    };
+    return { s: one(x.s), w: one(x.w), at: num(x.at) || 0 };
   }
   function readMarket(x) {
     if (!x || !(num(x.at) > 0 || num(x.failedAt) > 0)) return null;
@@ -4445,7 +4500,7 @@
     for (const stop of unsubs) stop();
     unsubs = [];
     DB = null; S.mode = 'local'; S.role = 'owner'; S.uid = null; S.mine = null; S.myGather = null; S.myRuns = null; S.myCrafts = null; S.myCraftMin = null; S.pool = new Map(); S.poolLoaded = false; poolSent = ''; S.ck = null; S.ckState = null;
-    S.market = null; S.marketState = null; S.alerts = null; S.alertsState = null; S.alertHits = null;
+    S.market = null; S.marketState = null; S.counts = null; S.alerts = null; S.alertsState = null; S.alertHits = null;
     S.items = new Map(); S.recipes = new Map(); S.settings = mergeSettings(null);
     loadLocal();
     itemsVer++; recipesVer++;
@@ -4464,7 +4519,7 @@
     unsubs = [];
     S.auth = 'member'; S.role = member.role === 'owner' ? 'owner' : 'member';
     DB = fs; S.mode = 'db'; S.uid = user.uid; S.mine = null; S.myGather = null; S.myRuns = null; S.myCrafts = null; S.myCraftMin = null; S.pool = new Map(); S.poolLoaded = false; poolSent = ''; S.ck = null; S.ckState = 'loading'; S.ready = false;
-    S.market = null; S.marketState = null; S.alerts = null; S.alertsState = null; S.alertHits = null;
+    S.market = null; S.marketState = null; S.counts = null; S.alerts = null; S.alertsState = null; S.alertHits = null;
     S.items = new Map(); S.recipes = new Map();
     render();
     subscribe();
@@ -4480,6 +4535,7 @@
     // When the relay last checked the market, your price alerts, and the ones that went off.
     unsubs.push(DB.doc('market/status').onSnapshot(d => { S.market = readMarket(d.exists ? d.data() : null); S.marketState = 'ok'; itemsVer++; scheduleRender(); },
       () => { S.marketState = 'denied'; scheduleRender(); }));
+    unsubs.push(DB.doc('market/counts').onSnapshot(d => { S.counts = readCounts(d.exists ? d.data() : null); itemsVer++; scheduleRender(); }, () => {}));
     unsubs.push(DB.doc('alerts/' + user.uid).onSnapshot(d => { S.alerts = readAlerts(d.exists ? d.data() : null); S.alertsState = 'ok'; itemsVer++; scheduleRender(); },
       () => { S.alertsState = 'denied'; scheduleRender(); }));
     unsubs.push(DB.doc('alertHits/' + user.uid).onSnapshot(d => {

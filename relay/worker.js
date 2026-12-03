@@ -4,7 +4,8 @@
 // game's 9-digit item number): the server's lowest price from aion2.exchange, or from QuestLog when
 // aion2.exchange can't answer, and from QuestLog the World Market's lowest price and how many listings
 // each item has. It saves what changed (the page labels prices that look off), notes when it checked,
-// and sends members the price alerts they set. A member can also ask for a check now (at most every 10
+// keeps each item's listing counts over the last day (market/counts), and sends members the price
+// alerts they set. A member can also ask for a check now (at most every 10
 // minutes) and send a test message to their Discord webhook.
 //
 // It writes to Firestore with the project's service account key, kept as the FIREBASE_SA secret.
@@ -27,6 +28,7 @@ const AGAIN = 10 * 60e3;   // a member's check runs at most this often
 const HITS = 30;           // fired alerts kept per member
 const JUMP = 5;            // a price this many times off its usual one is labelled, as on the page
 const WAIT = 20e3;         // how long to wait for a site's answer
+const COUNTS_FOR = 26 * 3600e3; // how far back listing counts are kept
 
 // Without the PRICES store, answers are kept in this copy of the Worker only.
 const memo = new Map(), members = new Map();
@@ -135,6 +137,20 @@ async function run(env, ctx, why) {
   const writes = [...edits].map(([path, e]) => Object.assign({ update: { name: path, fields: fields(e.f) }, updateMask: { fieldPaths: Object.keys(e.f) } },
     e.add.length ? { updateTransforms: e.add } : {}, { currentDocument: { exists: true } }));
 
+  // Each item's listing counts over the last day on both markets, so the page can tell listings that go
+  // a few at a time (bought) from ones that go all at once (taken down or run out together). A reading
+  // is kept whenever an item's count changed, as [minute, count, minute, count, ...], with the last
+  // reading from before the day as where it started. One document, written only here.
+  if (here || world) {
+    const was = (await fsGet(token, [DOCS + 'market/counts'], ['s', 'w'])).get(DOCS + 'market/counts') || {};
+    const counts = { s: countSeries(was.s, here, keyed, now), w: countSeries(was.w, world, keyed, now), at: now };
+    if (JSON.stringify(counts.s) !== JSON.stringify(was.s || {}) || JSON.stringify(counts.w) !== JSON.stringify(was.w || {})) {
+      writes.push({ update: { name: DOCS + 'market/counts', fields: fields(counts) } });
+      const size = JSON.stringify(counts).length;
+      if (size > 600e3) console.warn('market/counts is ' + Math.round(size / 1e3) + ' kB: near Firestore’s 1 MB limit for a document.');
+    }
+  }
+
   // The check, for the page. A field named in the mask but left out is cleared.
   const status = { at: now, server: server, serverName: serverName, checked: keys.length, changed: changed.length, missing: missing, by: why, source: source, fellBack: fellBack };
   const mask = Object.keys(status).concat(['failedAt', 'failed']);
@@ -183,6 +199,25 @@ async function run(env, ctx, why) {
   if (failed) console.error(failed + ' Discord alert(s) didn’t send.');
   return { at: now, checked: keys.length, changed: changed.length, missing: missing.length, alerts: fired.reduce((n, f) => n + f.hits.length, 0),
     source: source, worldChanged: world ? wChanged : null, worldFailed: qlw instanceof Error ? qlw.message : null };
+}
+
+// One market's listing-count readings for each keyed item, with this check's count added where it
+// changed (none listed counts 0) and readings from before the last COUNTS_FOR dropped, all but the last
+// of them. A market that didn't answer (null) keeps what it had.
+export function countSeries(old, market, keyed, now) {
+  const cut = Math.round((now - COUNTS_FOR) / 60e3), at = Math.round(now / 60e3), out = {};
+  for (const it of keyed) {
+    let a = Array.isArray(old && old[it.id]) ? old[it.id].filter(v => typeof v === 'number' && isFinite(v)) : [];
+    if (a.length % 2) a = a.slice(0, -1);
+    if (market) {
+      const x = market.get(it.marketKey), n = x ? x.n : 0;
+      if (n != null && a[a.length - 1] !== n) a.push(at, n);
+    }
+    let i = 0;
+    while (i + 2 < a.length && a[i + 2] <= cut) i += 2;
+    if (a.length) out[it.id] = a.slice(i);
+  }
+  return out;
 }
 
 function alertText(hits, serverName) {
