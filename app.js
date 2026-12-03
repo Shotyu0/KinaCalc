@@ -70,7 +70,7 @@
 
   let CAT = { recipes: [] }; // loaded from data/catalog.json at startup
   let GATHERABLE = null; // names of materials gathered from nodes, from data/gather-icons.json
-  const BUILD = '2026-12-01a'; // shown in the footer, to tell which version a browser is running
+  const BUILD = '2026-12-03a'; // shown in the footer, to tell which version a browser is running
 
   /* ---------- formatting ---------- */
   const NF0 = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
@@ -848,16 +848,20 @@
   // Which market to sell an item on, or null when it can't be sold or has no price. Normally the one that
   // leaves more after its fees. When that one is Sitting and the other has listings and isn't, the other:
   // a listing that doesn't sell earns nothing and holds one of your listing slots.
+  // A buyer on your server can buy on the World Market instead, so nothing sells on your server for more
+  // than the World Market's lowest listing: that caps your server's price (capped holds what it's listed
+  // at). Buyers on other servers can't see yours, so the World Market's price isn't capped the same way.
   function sellPick(it) {
     if (!it || it.bound) return null;
-    const p = priceInfo(it).use, w = worldInfo(it).use;
+    const listed = priceInfo(it).use, w = worldInfo(it).use, ws = sellInfo(it, true);
+    const capped = listed > 0 && w > 0 && w < listed && !(ws && ws.n === 0) ? listed : null, p = capped ? w : listed;
     const here = p > 0 ? p * (1 - clamp01(saleFees() / 100)) : null, there = w > 0 ? w * (1 - clamp01(saleFees(true) / 100)) : null;
     if (here == null && there == null) return null;
     const best = there != null && !(here != null && here >= there);
     const a = sellInfo(it, best), b = here != null && there != null ? sellInfo(it, !best) : null;
     const aSits = !!a && a.state === 'sitting', bSits = !!b && b.state === 'sitting';
     const moved = aSits && !!b && b.n > 0 && !bSits, world = moved ? !best : best;
-    return { world: world, net: world ? there : here, here: here, there: there, p: p, w: w, moved: moved,
+    return { world: world, net: world ? there : here, here: here, there: there, p: p, w: w, capped: capped, moved: moved,
       held: aSits ? a.held : 0, sitting: moved ? false : aSits, both: aSits && bSits };
   }
   // A market's name in a sentence: the World Market, or your server's.
@@ -868,7 +872,9 @@
     const s = worldPrices() && sellPick(it);
     if (!s) return null;
     const up = t => t.charAt(0).toUpperCase() + t.slice(1);
-    const on = world => 'On ' + mktName(world) + ', ' + k(world ? s.w : s.p) + ' leaves ' + k(world ? s.there : s.here) + ' after its ' + k(saleFees(world)) + '% in fees.';
+    const on = world => !world && s.capped
+      ? 'On ' + mktName(false) + ' it’s listed at ' + k(s.capped) + ', but buyers there can get it for ' + k(s.p) + ' on the World Market, so it’s counted at that: it leaves ' + k(s.here) + ' after ' + mktName(false) + '’s ' + k(saleFees()) + '% in fees.'
+      : 'On ' + mktName(world) + ', ' + k(world ? s.w : s.p) + ' leaves ' + k(world ? s.there : s.here) + ' after its ' + k(saleFees(world)) + '% in fees.';
     const diff = s.here != null && s.there != null ? Math.abs(s.here - s.there) : 0;
     let why;
     if (s.here == null || s.there == null) why = s.world ? 'It has no price on ' + mktName(false) + '.' : 'It has no World Market price.';
